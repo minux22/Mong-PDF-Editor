@@ -2909,6 +2909,8 @@ class PDFClickPrinter(QMainWindow):
             QPushButton:hover { background-color: rgba(0, 0, 0, 150); }
         """)
         self.bookmark_toggle_btn.clicked.connect(self.toggle_bookmark_panel)
+        self.bookmark_toggle_btn.setToolTip("사이드 바 펼치기/접기 (Tab)")
+        self.bookmark_toggle_btn.setFocusPolicy(Qt.NoFocus)
         self.bookmark_toggle_btn.hide()  # 문서를 열기 전까지는 숨김
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
@@ -4853,6 +4855,17 @@ class PDFClickPrinter(QMainWindow):
         return True
 
     def eventFilter(self, obj, event):
+        # Tab: 사이드 바(북마크/페이지뷰) 펼치기/접기. Qt는 Tab을 '다음 위젯으로 포커스 이동'에
+        # 먼저 써버려서 QShortcut으로는 안정적으로 안 잡히므로 여기서 가로챈다.
+        # 입력칸(쪽 번호·검색 등)에 커서가 있을 때는 Tab 본래 동작(다음 칸 이동)을 그대로 둔다.
+        if (event.type() == QEvent.KeyPress and event.key() == Qt.Key_Tab
+                and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))
+                and isinstance(obj, QWidget) and obj.window() is self
+                and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox, QComboBox,
+                                                                QTextEdit, QPlainTextEdit))):
+            if self.doc and self.bookmark_toggle_btn.isVisible():
+                self.toggle_bookmark_panel()
+            return True
         if (event.type() == QEvent.KeyPress
                 and event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
                 and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))
