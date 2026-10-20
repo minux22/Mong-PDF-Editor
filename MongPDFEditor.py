@@ -3014,7 +3014,7 @@ class PDFClickPrinter(QMainWindow):
         QShortcut(QKeySequence("F3"), self, activated=lambda: self.set_view_mode("wide"))
         # 방향키 선택 이동: 문서 뷰/페이지뷰는 스크롤 영역(QScrollArea)이라, 클릭으로 포커스를 받으면
         # 방향키를 '자체 스크롤'로 먼저 소비해버려 메인 창 keyPressEvent까지 오지 않는다.
-        # 그래서 앱 전체에서 키 입력을 먼저 살펴보고, 한 장 선택 상태일 때만 가로챈다.
+        # 그래서 앱 전체에서 키 입력을 먼저 살펴보고 선택 이동·쪽 넘기기로 가로챈다 (확대 중 스크롤 등은 그대로 둠).
         QApplication.instance().installEventFilter(self)
 
         # "연결 프로그램"으로 실행되어 PDF 경로가 인자로 넘어온 경우 자동으로 열기.
@@ -3314,8 +3314,14 @@ class PDFClickPrinter(QMainWindow):
         # 클릭으로 다시 선택하기 전까지는 테두리도 없고 Enter도 반응하지 않는다.
         if self.view_mode in ("two", "wide"):
             self.selected_pages = set()
+        else:
+            # Single은 '지금 보는 쪽 = 선택된 쪽'으로 취급한다 — 페이지뷰에서도 그 쪽이 선택 표시되고,
+            # 예전에 페이지뷰에서 골라둔 다른 쪽이 남아 Enter/복사/삭제 대상이 엇갈리는 일이 없게 한다.
+            self.selected_pages = {target}
         self.zoom = MIN_ZOOM
         self.render_current_page()
+        # 페이지뷰도 지금 쪽을 따라 가운데로 이동 (모든 모드 공통)
+        self._center_thumb(target)
 
     def set_view_mode(self, mode: str, save_old_geometry: bool = True, adjust_geometry: bool = True):
         if mode == self.view_mode:
@@ -3393,7 +3399,7 @@ class PDFClickPrinter(QMainWindow):
         {"single": self.single_mode_btn, "two": self.two_mode_btn, "wide": self.wide_mode_btn}[mode].setChecked(True)
 
         # 모드가 바뀌면 이전 선택은 의미가 없어지므로 초기화 (Two/Wide는 다시 클릭해야 선택됨)
-        self.selected_pages = set()
+        self.selected_pages = {self.current_page} if (mode == "single" and self.doc) else set()
 
         self._row_anchor = self.current_page
         self.zoom = MIN_ZOOM
@@ -3405,6 +3411,7 @@ class PDFClickPrinter(QMainWindow):
             QTimer.singleShot(0, self.render_current_page)
             if mode == "wide":
                 QTimer.singleShot(120, self.render_current_page)
+            self._center_thumb(self.current_page)
 
         if mode == "wide":
             # 창 컨트롤(타이틀바)이 사라져 당황할 수 있으므로, 돌아가는 방법을 잠깐 안내
@@ -3957,6 +3964,8 @@ class PDFClickPrinter(QMainWindow):
             total = sum(self.splitter.sizes())
             self.splitter.setSizes([0, total])
             self._fixed_page_width = total
+        if self.view_mode == "single":
+            self.selected_pages = {self.current_page}  # Single: 지금 보는 쪽 = 선택된 쪽
         self.set_side_panel_view("bookmark" if has_bookmarks else "page")
 
     def jump_to_bookmark(self, item, column):
@@ -4818,21 +4827,25 @@ class PDFClickPrinter(QMainWindow):
         if key not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             return False
         thumb_active = self._kb_target == "thumb" and self.thumbnail_panel.isVisible()
-        if key in (Qt.Key_Up, Qt.Key_Down) and not thumb_active:
-            return self._arrow_page_flip(-1 if key == Qt.Key_Up else 1)
-        if len(self.selected_pages) != 1:
-            return False
         if thumb_active:
+            if len(self.selected_pages) != 1:
+                return False  # 페이지뷰에서 여러 장 선택 중이면 방향키는 패널 스크롤 등 본래 동작
             d_row = {Qt.Key_Up: -1, Qt.Key_Down: 1}.get(key, 0)
             d_col = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(key, 0)
             return self.thumbnail_panel.move_selection(d_row, d_col)
-        if self.view_mode not in ("two", "wide") or key not in (Qt.Key_Left, Qt.Key_Right):
-            return False
+        # ---- 문서 뷰 ----
+        if key in (Qt.Key_Up, Qt.Key_Down):
+            return self._arrow_page_flip(-1 if key == Qt.Key_Up else 1)
         step = -1 if key == Qt.Key_Left else 1
+        if self.view_mode == "single":
+            # Single: ←/→ = 이전/다음 쪽 (확대돼 가로 스크롤 중이면 화면 스크롤)
+            return self._arrow_page_flip(step)
+        sel = next(iter(self.selected_pages)) if len(self.selected_pages) == 1 else None
         idxs = [p for p, _, _ in self._page_regions]
-        sel = next(iter(self.selected_pages))
-        if sel not in idxs:
-            return False
+        if sel is None or sel not in idxs:
+            # Two/Wide에서 한 장 선택이 아니면 ←/→는 그냥 이전/다음 쪽 넘기기
+            self.prev_page() if step < 0 else self.next_page()
+            return True
         pos = idxs.index(sel) + step
         if 0 <= pos < len(idxs):
             new = idxs[pos]
