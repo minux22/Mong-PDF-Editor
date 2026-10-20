@@ -51,7 +51,7 @@ from PyQt5.QtWidgets import (
     QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
-    QProgressBar
+    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
@@ -2953,6 +2953,10 @@ class PDFClickPrinter(QMainWindow):
         QShortcut(QKeySequence("F1"), self, activated=lambda: self.set_view_mode("single"))
         QShortcut(QKeySequence("F2"), self, activated=lambda: self.set_view_mode("two"))
         QShortcut(QKeySequence("F3"), self, activated=lambda: self.set_view_mode("wide"))
+        # 방향키 선택 이동: 문서 뷰/페이지뷰는 스크롤 영역(QScrollArea)이라, 클릭으로 포커스를 받으면
+        # 방향키를 '자체 스크롤'로 먼저 소비해버려 메인 창 keyPressEvent까지 오지 않는다.
+        # 그래서 앱 전체에서 키 입력을 먼저 살펴보고, 한 장 선택 상태일 때만 가로챈다.
+        QApplication.instance().installEventFilter(self)
 
         # "연결 프로그램"으로 실행되어 PDF 경로가 인자로 넘어온 경우 자동으로 열기.
         # 창이 실제로 화면에 표시되어 레이아웃이 확정된 뒤에 로드해야
@@ -4747,6 +4751,19 @@ class PDFClickPrinter(QMainWindow):
         if hasattr(self, "thumbnail_panel"):
             self.thumbnail_panel.sync_selection()
         return True
+
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.KeyPress
+                and event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down)
+                and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier))
+                and isinstance(obj, QWidget) and obj.window() is self):
+            focus = QApplication.focusWidget()
+            # 입력칸·목록(북마크 트리 등)에서는 방향키 본래 동작을 그대로 둔다
+            if not isinstance(focus, (QLineEdit, QAbstractSpinBox, QComboBox, QTextEdit,
+                                      QPlainTextEdit, QAbstractItemView)):
+                if self._arrow_select(event.key()):
+                    return True
+        return super().eventFilter(obj, event)
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) \
