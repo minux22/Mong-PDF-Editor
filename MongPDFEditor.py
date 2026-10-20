@@ -4755,17 +4755,52 @@ class PDFClickPrinter(QMainWindow):
     def next_page(self):
         self.jump_by(self._page_step())
 
+    def _arrow_page_flip(self, direction: int) -> bool:
+        """↑/↓: PageUp/PageDown과 같은 쪽 넘기기. Single 모드에서 확대돼 화면이 스크롤되는 상태라면
+        ↑/↓는 원래대로 화면 스크롤에 쓰이도록 False를 돌려준다."""
+        if self.view_mode == "single":
+            label = self.page_area.label
+            if hasattr(label, "is_scrollable") and label.is_scrollable():
+                return False
+            self.prev_page() if direction < 0 else self.next_page()
+            return True
+        had_single = len(self.selected_pages) == 1
+        idxs = [p for p, _, _ in self._page_regions]
+        if not idxs:
+            return True
+        target = (idxs[-1] + 1) if direction > 0 else (idxs[0] - 1)
+        if not (0 <= target < len(self.doc)):
+            return True  # 문서의 처음/끝
+        if had_single:
+            self._sync_document_view_to(target)  # 선택은 유지한 채 묶음만 이동
+            shown = [p for p, _, _ in self._page_regions]
+            self.selected_pages = {shown[0]}
+            self.current_page = shown[0]
+            self.render_current_page()
+            if hasattr(self, "thumbnail_panel"):
+                self.thumbnail_panel.sync_selection()
+        else:
+            self.prev_page() if direction < 0 else self.next_page()
+        return True
+
     def _arrow_select(self, key) -> bool:
         """한 장이 선택된 상태에서 방향키로 선택 페이지를 옮긴다 (마우스 없이 선택 인쇄를 빠르게 하려는 용도).
         - 마지막으로 페이지뷰(썸네일)를 클릭했으면: 페이지뷰 안에서 상하좌우로 이동, 화면 밖이면 스크롤
         - 아니면 Two/Wide 문서 뷰에서 좌/우로 이동. 보이는 쪽의 끝에서 한 번 더 누르면 다음(이전) 묶음으로
           넘어가며 다음은 가장 왼쪽, 이전은 가장 오른쪽 페이지가 선택된다.
+        - ↑/↓는 문서 뷰에서 PageUp/PageDown처럼 이전/다음 쪽(묶음)으로 넘긴다. 한 장 선택 상태였다면
+          넘어간 묶음의 가장 왼쪽 페이지를 선택해서 ←/→ 선택 이동을 바로 이어갈 수 있게 한다.
         처리했으면 True."""
-        if not self.doc or len(self.selected_pages) != 1:
+        if not self.doc:
             return False
         if key not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             return False
-        if self._kb_target == "thumb" and self.thumbnail_panel.isVisible():
+        thumb_active = self._kb_target == "thumb" and self.thumbnail_panel.isVisible()
+        if key in (Qt.Key_Up, Qt.Key_Down) and not thumb_active:
+            return self._arrow_page_flip(-1 if key == Qt.Key_Up else 1)
+        if len(self.selected_pages) != 1:
+            return False
+        if thumb_active:
             d_row = {Qt.Key_Up: -1, Qt.Key_Down: 1}.get(key, 0)
             d_col = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(key, 0)
             return self.thumbnail_panel.move_selection(d_row, d_col)
