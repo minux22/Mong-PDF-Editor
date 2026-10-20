@@ -1,0 +1,5408 @@
+"""
+Mong PDF Editor  (버전 1.00)
+- PDF를 열면 현재 쪽이 창 크기에 맞춰(페이지 맞춤) 표시됨 — 이 상태가 줌아웃 최대치
+- Ctrl + 마우스 휠로 줌인/줌아웃 (올리면 확대, 내리면 축소, 페이지 맞춤 아래로는 더 축소 안 됨)
+- 확대된 상태: 클릭 후 드래그하면 페이지 안을 이동(패닝, 커서가 움켜쥔 손 모양으로 바뀜),
+  일반 휠은 페이지 안에서 위아래로 스크롤
+- 페이지 맞춤(줌아웃 최대) 상태: 일반 휠을 굴리면 이전/다음 쪽으로 넘어감
+- 상단 "쪽 번호" 입력칸에 숫자를 입력하고 그 칸에서 Enter를 누르면 해당 쪽으로 이동 (인쇄되지 않으며, 이동 후 칸은 다시 비워짐)
+- 입력칸 밖에서 Enter를 누르면 현재 화면에 보이는 쪽이 확인창 없이 바로 인쇄됨
+- Ctrl+P를 누르면 상세 인쇄 대화상자가 뜸 (프린터 선택, 모두/현재/범위 지정, 가로·세로,
+  한 면에 2쪽씩, 양면 인쇄(긴 쪽/짧은 쪽) 설정 가능)
+  · "페이지 번호" 옵션을 켜면 인쇄되는 종이 위에 "n / 전체쪽수"가 덧씌워짐(원본 PDF는 그대로 유지)
+  · 이 설정은 기억되어 Enter 즉시인쇄에도 그대로 이어서 적용됨
+- 이전/다음 버튼(또는 방향키)으로 쪽 넘기기
+- 왼쪽 북마크(목차) 목록은 PDF에 북마크가 있을 때만 나타나며, 클릭하면 해당 쪽으로 이동
+  → 이 패널의 경계를 마우스로 드래그해서 넓히면, PDF 문서 폭은 그대로 유지된 채 창 전체 폭이 늘어남
+- 파일은 보통 "연결 프로그램"으로 더블클릭해서 열지만, 필요하면 Ctrl+O로도 열 수 있고,
+  PDF 파일을 창 위로 끌어다 놓아도(드래그 앤 드롭) 바로 열림
+- 한글 파일(.hwp/.hwpx)을 창(문서 영역)에 끌어다 놓으면 PDF로 변환해서 새 문서로 열리고,
+  페이지뷰(썸네일)에 놓으면 변환된 쪽들이 놓은 위치에 끼워짐 (Windows + 한컴오피스 + pywin32 필요)
+- 왼쪽 패널 상단의 [북마크]/[페이지] 버튼으로 북마크 목록과 페이지 썸네일 그리드를 전환 가능
+  · 페이지 썸네일 클릭: 단일 선택 / Ctrl+클릭: 다중 선택(토글) / Shift+클릭: 범위 선택
+  · 선택한 썸네일을 드래그하면 파란 삽입선이 실시간으로 표시되며, 놓으면 그 위치로 순서 이동
+  · Ctrl+C(복사) / Ctrl+X(잘라내기) / Ctrl+V(붙여넣기, 선택된 페이지 뒤에 삽입)
+  · 주의: 페이지 순서를 바꾸거나 삭제하면 원본 PDF의 북마크(목차)가 가리키는 위치가
+    실제 내용과 어긋날 수 있음(문서 구조를 바꾸는 편집 기능의 알려진 한계)
+
+필요 라이브러리 (Windows, cmd/PowerShell에서 설치):
+    pip install pymupdf PyQt5
+    (선택) pip install pywin32   ← [HWP-PDF 변환] 및 한글 파일 끌어놓기 변환용. 한컴오피스 한글도 설치되어 있어야 함
+
+실행:
+    python MongPDFEditor.py
+
+독립 실행 파일(.exe)로 만들고 싶으면:
+    pip install pyinstaller
+    pyinstaller --onefile --windowed MongPDFEditor.py
+"""
+
+import sys
+import time
+import os
+import traceback
+import tempfile
+import shutil
+import pymupdf as fitz  # PyMuPDF (오픈소스, MuPDF 기반)
+from PyQt5.QtWidgets import (
+    QApplication, QMainWindow, QLabel, QVBoxLayout, QHBoxLayout,
+    QWidget, QPushButton, QFileDialog, QSplitter, QTreeWidget, QTreeWidgetItem,
+    QScrollArea, QLineEdit, QShortcut, QScrollBar, QButtonGroup,
+    QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
+    QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
+    QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
+    QProgressBar
+)
+from PyQt5.QtGui import (
+    QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
+    QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QIcon, QFont, QPalette,
+    QDesktopServices, QCursor
+)
+from PyQt5.QtCore import (
+    Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
+    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal
+)
+from PyQt5.QtPrintSupport import QPrinter, QPrinterInfo, QPrintDialog, QAbstractPrintDialog, QPrintEngine
+
+MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
+MAX_ZOOM = 5.0
+ZOOM_STEP = 1.15
+APP_TITLE = "Mong PDF Editor"
+APP_VERSION = "1.00"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
+APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
+
+
+def resource_path(relative_path: str) -> str:
+    """스크립트로 직접 실행하든, PyInstaller로 빌드된 exe로 실행하든
+    같은 방식으로 리소스 파일(예: logo.png)의 실제 경로를 찾아준다."""
+    base_path = getattr(sys, "_MEIPASS", None)
+    if base_path is None:
+        base_path = os.path.abspath(os.path.dirname(__file__))
+    return os.path.join(base_path, relative_path)
+
+
+class PannableLabel(QLabel):
+    """페이지 이미지를 표시하고, 확대 상태에서 클릭+드래그로 이동(패닝)하거나, 평범한 클릭은 콜백으로 알리는 라벨.
+    (Single 모드 + 페이지 맞춤 상태에서는) 텍스트를 드래그로 선택해서 Ctrl+C로 복사할 수도 있다."""
+
+    def __init__(self, scroll_area: QScrollArea, on_click=None):
+        super().__init__()
+        self.scroll_area = scroll_area
+        self._on_click = on_click
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet("background: transparent;")  # 이미지 없을 때 흰 조각이 남지 않도록
+        self._dragging = False
+        self._drag_start = None
+        self._h_start = 0
+        self._v_start = 0
+        self._press_pos = None
+        self._moved = False
+        self.setCursor(Qt.ArrowCursor)
+
+        # ---- 텍스트 선택 ----
+        # [(QRectF(픽셀 좌표), 단어 텍스트, page_idx, block_no, line_no), ...] — 읽는 순서 그대로.
+        # 페이지를 다시 그릴 때마다(줌 배율이 바뀌거나 다른 페이지로 넘어갈 때마다) 통째로 교체된다.
+        self._selectable_words = []
+        self._selecting = False
+        self._sel_start_idx = None
+        self._sel_end_idx = None
+        self._cursor_over_word = False
+        self._pending_text_select_start = None  # 클릭인지 드래그(텍스트선택)인지 임계값 넘기 전까지 보류
+
+        # ---- 링크 ----
+        # [(QRectF(픽셀 좌표), kind, target), ...] — kind는 "goto"(내부 페이지 이동) 또는
+        # "uri"(외부 URL). 페이지를 다시 그릴 때마다 통째로 교체된다.
+        self._link_regions = []
+        self.setMouseTracking(True)  # 버튼을 안 누르고 있어도 mouseMoveEvent가 오도록(링크 위 손가락 커서용)
+
+        # ---- 검색 결과 하이라이트 ----
+        self._search_highlight = None  # QRectF(픽셀 좌표) 또는 None
+
+    def is_scrollable(self) -> bool:
+        return (
+            self.scroll_area.horizontalScrollBar().maximum() > 0
+            or self.scroll_area.verticalScrollBar().maximum() > 0
+        )
+
+    def update_cursor(self):
+        if self._dragging:
+            return
+        if self.is_scrollable():
+            # 확대 상태: 글자 위면 선택용 I빔, 여백이면 이동용 손바닥
+            self.setCursor(Qt.IBeamCursor if self._cursor_over_word else Qt.OpenHandCursor)
+        elif self._selectable_words:
+            self.setCursor(Qt.IBeamCursor)
+        else:
+            self.setCursor(Qt.ArrowCursor)
+
+    def _word_under(self, pos: QPointF) -> bool:
+        """pos가 어떤 단어 영역 '안'(살짝 여유 포함)에 있는지. 가장 가까운 단어를 찾는
+        _word_index_at과 달리 엄격하게 판정 — 확대 상태에서 글자 위/여백을 가르는 용도."""
+        for rect, _t, _p, _b, _l in self._selectable_words:
+            if rect.adjusted(-1, -1, 1, 1).contains(pos):
+                return True
+        return False
+
+    # ---------- 텍스트 선택 ----------
+    def set_selectable_words(self, words):
+        """words: [(QRectF(픽셀 좌표), 텍스트, page_idx, block_no, line_no), ...]. 빈 리스트면 이 페이지에서는
+        텍스트 선택 기능 자체를 끈다(Wide 모드 등 좌표 매핑이 명확하지 않은 경우)."""
+        self._selectable_words = words
+        self.clear_text_selection()
+        self.update_cursor()
+
+    def clear_text_selection(self):
+        changed = self._sel_start_idx is not None or self._sel_end_idx is not None
+        self._sel_start_idx = None
+        self._sel_end_idx = None
+        if changed:
+            self.update()
+
+    def has_text_selection(self) -> bool:
+        return self._sel_start_idx is not None and self._sel_end_idx is not None
+
+    def _word_index_at(self, pos: QPointF):
+        if not self._selectable_words:
+            return None
+        # 1순위: 정확히 그 단어의 영역 안
+        for i, (rect, _text, _p, _b, _l) in enumerate(self._selectable_words):
+            if rect.contains(pos):
+                return i
+        # 2순위: 같은 줄(세로 범위가 겹치는) 단어 중 가로로 가장 가까운 것
+        best_i, best_d = None, None
+        for i, (rect, _text, _p, _b, _l) in enumerate(self._selectable_words):
+            if rect.top() - 3 <= pos.y() <= rect.bottom() + 3:
+                d = abs(pos.x() - rect.center().x())
+                if best_d is None or d < best_d:
+                    best_d, best_i = d, i
+        if best_i is not None:
+            return best_i
+        # 3순위: 그래도 없으면 전체에서 중심점이 가장 가까운 단어
+        for i, (rect, _text, _p, _b, _l) in enumerate(self._selectable_words):
+            c = rect.center()
+            dist = (c.x() - pos.x()) ** 2 + (c.y() - pos.y()) ** 2
+            if best_d is None or dist < best_d:
+                best_d, best_i = dist, i
+        return best_i
+
+    def copy_selected_text(self):
+        if not self.has_text_selection():
+            return
+        lo, hi = sorted((self._sel_start_idx, self._sel_end_idx))
+        parts = []
+        prev_key = None
+        for rect, text, page_idx, block_no, line_no in self._selectable_words[lo:hi + 1]:
+            key = (page_idx, block_no, line_no)  # page_idx도 포함 — Two 모드에서 페이지 경계는 항상 줄바꿈
+            if prev_key is not None:
+                parts.append("\n" if key != prev_key else " ")
+            parts.append(text)
+            prev_key = key
+        QApplication.clipboard().setText("".join(parts))
+
+    # ---------- 링크 ----------
+    def set_link_regions(self, regions):
+        """regions: [(QRectF(픽셀 좌표), kind, target, page_idx), ...]"""
+        self._link_regions = regions
+
+    def _link_at(self, pos: QPointF):
+        for rect, kind, target, _page_idx in self._link_regions:
+            if rect.contains(pos):
+                return kind, target
+        return None
+
+    # ---------- 검색 하이라이트 ----------
+    def set_search_highlight(self, rect):
+        """rect: QRectF(픽셀 좌표) 또는 None(하이라이트 없음)"""
+        if rect != self._search_highlight:
+            self._search_highlight = rect
+            self.update()
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setPen(Qt.NoPen)
+        if self._search_highlight is not None:
+            painter.setBrush(QColor(255, 196, 0, 110))  # 반투명 주황색 — 검색 결과 강조
+            painter.drawRect(self._search_highlight)
+        if self.has_text_selection():
+            lo, hi = sorted((self._sel_start_idx, self._sel_end_idx))
+            painter.setBrush(QColor(76, 141, 255, 90))  # 반투명 파란색 형광펜 느낌
+            for rect, _text, _p, _b, _l in self._selectable_words[lo:hi + 1]:
+                painter.drawRect(rect)
+        painter.end()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.pos()
+            self._moved = False
+            over_word = bool(self._selectable_words) and self._word_under(QPointF(event.pos()))
+            if self.is_scrollable() and not over_word:
+                self._dragging = True
+                self._drag_start = event.globalPos()
+                self._h_start = self.scroll_area.horizontalScrollBar().value()
+                self._v_start = self.scroll_area.verticalScrollBar().value()
+                self.setCursor(Qt.ClosedHandCursor)
+            elif self._selectable_words:
+                # (확대 상태에서도 글자 위에서 누르면 여기로 온다 — 글자 위=선택, 여백=이동)
+                # 이 시점엔 아직 클릭인지 드래그(텍스트 선택)인지 모른다 — mouseMoveEvent에서
+                # 이동 임계값을 넘는 순간에야 실제 선택을 시작한다(Two 모드의 페이지 클릭-선택과
+                # 겹치지 않도록: 드래그 없는 단순 클릭은 여전히 페이지 선택으로 처리됨).
+                self._pending_text_select_start = self._word_index_at(QPointF(event.pos()))
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press_pos is not None and (event.pos() - self._press_pos).manhattanLength() > 4:
+            self._moved = True
+        if self._dragging:
+            delta = event.globalPos() - self._drag_start
+            self.scroll_area.horizontalScrollBar().setValue(self._h_start - delta.x())
+            self.scroll_area.verticalScrollBar().setValue(self._v_start - delta.y())
+        elif self._moved and self._pending_text_select_start is not None:
+            if not self._selecting:
+                self._selecting = True
+                self._sel_start_idx = self._pending_text_select_start
+                self._sel_end_idx = self._pending_text_select_start
+            idx = self._word_index_at(QPointF(event.pos()))
+            if idx is not None and idx != self._sel_end_idx:
+                self._sel_end_idx = idx
+                self.update()
+            if self.is_scrollable():
+                # 확대 상태에서 선택하며 화면 가장자리 밖으로 나가면 그쪽으로 조금씩 스크롤
+                vp = self.scroll_area.viewport()
+                p = vp.mapFromGlobal(event.globalPos())
+                step = 24
+                hb, vb = self.scroll_area.horizontalScrollBar(), self.scroll_area.verticalScrollBar()
+                if p.x() < 0:
+                    hb.setValue(hb.value() - step)
+                elif p.x() > vp.width():
+                    hb.setValue(hb.value() + step)
+                if p.y() < 0:
+                    vb.setValue(vb.value() - step)
+                elif p.y() > vp.height():
+                    vb.setValue(vb.value() + step)
+        elif not self._dragging and self._press_pos is None:
+            # 버튼을 안 누른 채 그냥 움직이는 중 — 링크 위에 있으면 손가락 커서로 안내
+            if self._link_at(QPointF(event.pos())) is not None:
+                self.setCursor(Qt.PointingHandCursor)
+            else:
+                self._cursor_over_word = self._word_under(QPointF(event.pos()))
+                self.update_cursor()
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._dragging:
+            self._dragging = False
+            self.update_cursor()
+        elif self._selecting:
+            self._selecting = False
+        elif not self._moved:
+            # 드래그 없이 그냥 클릭 — 텍스트 선택 중이었다면 해제(일반 편집기와 같은 동작),
+            # 그리고 Two/Wide 모드의 페이지 선택 콜백은 그대로 이어서 호출한다.
+            if self.has_text_selection():
+                self.clear_text_selection()
+            if self._on_click and event.button() == Qt.LeftButton:
+                ctrl_held = bool(event.modifiers() & Qt.ControlModifier)
+                self._on_click(event.pos().x(), event.pos().y(), ctrl_held)
+        self._press_pos = None
+        self._pending_text_select_start = None
+        super().mouseReleaseEvent(event)
+
+
+class PageScrollArea(QScrollArea):
+    """
+    페이지를 표시하는 영역.
+    - Ctrl+휠 = 줌
+    - 확대된 상태에서 일반 휠 = 페이지 안에서 위아래 스크롤 (드래그 패닝도 가능)
+    - 페이지 맞춤(줌아웃 최대) 상태에서 일반 휠 = 이전/다음 쪽 넘기기
+    """
+
+    def __init__(self, on_wheel_zoom, on_wheel_page, on_page_click=None):
+        super().__init__()
+        self._on_wheel_zoom = on_wheel_zoom
+        self._on_wheel_page = on_wheel_page
+        self.setWidgetResizable(False)
+        self.setAlignment(Qt.AlignCenter)
+        self.setStyleSheet("""
+            QScrollArea { background-color: rgb(245, 245, 245); border: none; }
+            QScrollBar:vertical {
+                background: transparent;
+                width: 8px;
+                margin: 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(255, 255, 255, 130);
+                border-radius: 4px;
+                min-height: 24px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(255, 255, 255, 190);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+                border: none;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+            QScrollBar:horizontal {
+                background: transparent;
+                height: 8px;
+                margin: 0px;
+            }
+            QScrollBar::handle:horizontal {
+                background: rgba(255, 255, 255, 130);
+                border-radius: 4px;
+                min-width: 24px;
+            }
+            QScrollBar::handle:horizontal:hover {
+                background: rgba(255, 255, 255, 190);
+            }
+            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
+                width: 0px;
+                border: none;
+            }
+            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
+                background: transparent;
+            }
+        """)
+
+        self.label = PannableLabel(self, on_click=on_page_click)
+        self.setWidget(self.label)
+
+    def wheelEvent(self, event):
+        if event.modifiers() & Qt.ControlModifier:
+            # Ctrl+휠 = 줌
+            self._on_wheel_zoom(1 if event.angleDelta().y() > 0 else -1)
+            event.accept()
+            return
+
+        if self.label.is_scrollable():
+            # 확대된 상태 → 페이지 내부 스크롤
+            super().wheelEvent(event)
+        else:
+            # 페이지 맞춤 상태 → 휠로 쪽 넘기기 (위로 = 이전 쪽, 아래로 = 다음 쪽)
+            self._on_wheel_page(1 if event.angleDelta().y() > 0 else -1)
+            event.accept()
+
+    def set_image(self, qimage: QImage):
+        pixmap = QPixmap.fromImage(qimage)
+        self.label.setPixmap(pixmap)
+        self.label.resize(pixmap.size())
+        self.label.update_cursor()
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_PageUp, Qt.Key_PageDown):
+            # QScrollArea가 기본적으로 이 키를 '자체 스크롤'로 가로채버려서,
+            # (특히 다른 창을 오갔다 온 뒤 포커스가 이 영역에 있을 때) 쪽 넘기기가 먹통이 되는 문제 방지.
+            # 여기서 소비하지 않고 무시(ignore)해서 상위인 메인 창의 keyPressEvent로 전달되게 한다.
+            event.ignore()
+            return
+        super().keyPressEvent(event)
+
+
+class BookmarkTree(QTreeWidget):
+    """북마크 목록. 휠 이벤트를 이 목록 안에서만 처리하고, 절대 다른 위젯(페이지 뷰어)으로 새어나가지 않도록 한다."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # 흰 배경은 옆의 페이지 뷰(역시 밝은 배경)와 구분이 잘 안 돼서 살짝 어둡게(연회색)
+        self.setStyleSheet("""
+            QTreeWidget { background-color: rgb(230, 230, 230); border: none; }
+            QTreeWidget::item { padding: 2px 0px; }
+        """)
+
+    def wheelEvent(self, event):
+        super().wheelEvent(event)
+        event.accept()  # 이 위젯이 항상 이벤트를 소비 — 페이지 뷰어의 휠 동작과 완전히 분리
+
+
+class PageThumbnailWidget(QLabel):
+    """페이지 썸네일 한 장을 보여주는 위젯.
+    클릭(선택)과 드래그 시작을 감지해서 부모 ThumbnailPanel에 알리기만 하고,
+    실제 선택 상태 관리·순서 변경은 ThumbnailPanel/PDFClickPrinter가 담당한다.
+
+    생성 시점에는 실제 페이지를 렌더링하지 않고(비용이 큼), 크기만 정확한 회색
+    플레이스홀더로 즉시 만들어둔다 — 이래야 수백 쪽짜리 문서를 열어도 그리드/스크롤
+    영역이 바로 잡히면서 화면이 안 멈춘다. 실제 페이지 이미지는 스크롤해서 화면에
+    보일 때(ensure_rendered) 그때 처음 한 번만 그린다."""
+
+    THUMB_W = 130
+    DRAG_THRESHOLD = 8
+
+    def __init__(self, panel: "ThumbnailPanel", page_index: int):
+        # 부모 없이 QLabel을 만들면 grid_layout에 addWidget으로 편입되기 전까지
+        # 잠깐 "독립된 최상위 창"으로 취급돼, 화면 한가운데에 아주 짧게 깜빡이는 원인이 된다.
+        # 처음부터 grid_host를 부모로 줘서 그런 일이 아예 생기지 않게 한다.
+        super().__init__(panel.grid_host)
+        self.panel = panel
+        self.page_index = page_index
+        self._selected = False
+        self._press_pos = None
+        self._dragging = False
+        self._rendered = False
+        self.setAlignment(Qt.AlignCenter)
+        self.setCursor(Qt.PointingHandCursor)
+        self._build_placeholder()
+        self.set_selected(False)
+
+    def _canvas_size(self):
+        """실제 렌더링 결과와 정확히 같은 크기를 페이지 렌더링 없이(rect만 읽어서) 계산."""
+        doc = self.panel.win.doc
+        page = doc[self.page_index]
+        pw, ph = page.rect.width, page.rect.height
+        if pw <= 0 or ph <= 0:
+            return 100, 140
+        scale = self.THUMB_W / pw
+        return round(pw * scale) + 8, round(ph * scale) + 26
+
+    def _build_placeholder(self):
+        doc = self.panel.win.doc
+        if not doc or self.page_index >= len(doc):
+            return
+        w, h = self._canvas_size()
+        canvas = QPixmap(w, h)
+        canvas.fill(Qt.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(180, 180, 180), 1))
+        painter.setBrush(QColor(245, 245, 245))  # 아직 안 그려진 페이지는 옅은 회색 사각형만
+        painter.drawRect(4, 4, w - 9, h - 31)
+        painter.setPen(QColor(140, 140, 140))
+        painter.drawText(QRectF(0, h - 20, w, 18), Qt.AlignCenter, f"{self.page_index + 1}")
+        painter.end()
+        self.setPixmap(canvas)
+        self.setFixedSize(canvas.size())
+
+    def ensure_rendered(self):
+        """실제로 화면에 보이는(또는 보일 예정인) 썸네일만 이 시점에 처음으로 렌더링한다."""
+        if self._rendered:
+            return
+        self._rendered = True
+        self._render_thumb()
+
+    def _render_thumb(self):
+        doc = self.panel.win.doc
+        if not doc or self.page_index >= len(doc):
+            return
+        page = doc[self.page_index]
+        pw, ph = page.rect.width, page.rect.height
+        if pw <= 0 or ph <= 0:
+            return
+        scale = self.THUMB_W / pw
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+        img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+        qpix = QPixmap.fromImage(img)
+
+        # 페이지 이미지 + 아래쪽 쪽 번호 라벨을 하나의 캔버스에 합성
+        canvas = QPixmap(qpix.width() + 8, qpix.height() + 26)
+        canvas.fill(Qt.transparent)
+        painter = QPainter(canvas)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(QPen(QColor(180, 180, 180), 1))
+        painter.setBrush(QColor("white"))
+        painter.drawRect(4, 4, qpix.width() - 1, qpix.height() - 1)
+        painter.drawPixmap(4, 4, qpix)
+        painter.setPen(QColor(90, 90, 90))
+        painter.drawText(
+            QRectF(0, qpix.height() + 6, canvas.width(), 18),
+            Qt.AlignCenter, f"{self.page_index + 1}"
+        )
+        painter.end()
+        self.setPixmap(canvas)
+        self.setFixedSize(canvas.size())
+
+    def set_selected(self, selected: bool):
+        self._selected = selected
+        if selected:
+            self.setStyleSheet(
+                "border: 3px solid #5C8AE0; border-radius: 6px; background-color: rgba(92, 138, 224, 40);"
+            )
+        else:
+            self.setStyleSheet("border: 3px solid transparent; border-radius: 6px;")
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._press_pos = event.pos()
+            self._dragging = False
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._press_pos is not None and not self._dragging:
+            if (event.pos() - self._press_pos).manhattanLength() > self.DRAG_THRESHOLD:
+                self._dragging = True
+                self.panel.begin_drag(self.page_index)
+        if self._dragging:
+            self.panel.update_drag_indicator(event.globalPos())
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        ctrl_held = bool(event.modifiers() & Qt.ControlModifier)
+        shift_held = bool(event.modifiers() & Qt.ShiftModifier)
+        if self._dragging:
+            moved = self.panel.finish_drag()
+            if not moved:
+                # 살짝 움직여서 드래그로 인식됐지만 실제로는 제자리에 놓인 경우(=사실상 그냥 클릭이었던 것)
+                # — 스크롤해서 멀리 있는 썸네일을 클릭할 때 미세하게 흔들리는 경우가 특히 그렇다.
+                # 이때 그냥 무시하지 않고 일반 클릭(선택 + 문서뷰 이동)으로 처리한다.
+                self.panel.handle_thumb_clicked(self.page_index, ctrl_held, shift_held)
+        elif self._press_pos is not None and event.button() == Qt.LeftButton:
+            self.panel.handle_thumb_clicked(self.page_index, ctrl_held, shift_held)
+        self._press_pos = None
+        self._dragging = False
+        super().mouseReleaseEvent(event)
+
+    def contextMenuEvent(self, event):
+        # 이미 선택돼 있는(여러 장 포함) 썸네일 위에서 우클릭하면 선택을 유지,
+        # 선택 밖의 썸네일이면 그 한 장만 새로 선택한 뒤 메뉴를 띄운다.
+        if self.page_index not in self.panel.win.selected_pages:
+            self.panel.handle_thumb_clicked(self.page_index, ctrl_held=False, shift_held=False)
+        self.panel.show_context_menu(event.globalPos())
+
+
+class ThumbnailPanel(QWidget):
+    """왼쪽 패널의 [페이지] 탭에서 보이는 페이지 썸네일 그리드.
+    - 클릭: 문서 뷰의 페이지 선택과 같은 개념으로 단일/Ctrl 다중/Shift 범위 선택
+    - 드래그: 선택된 썸네일을 다른 위치로 끌어다 놓으면 실제 페이지 순서가 바뀜
+      (썸네일 사이에 파란색 삽입 표시선이 실시간으로 나타남)
+    실제 문서(win.doc)와 선택 상태(win.selected_pages)는 PDFClickPrinter가 그대로 갖고 있고,
+    이 패널은 그것을 그리고 조작하는 뷰 역할만 한다."""
+
+    GRID_MARGIN = 10   # grid_layout의 좌우 여백 (한쪽당)
+    GRID_SPACING = 10  # 썸네일 사이 간격
+    SCROLLBAR_BUFFER = 22  # 세로 스크롤바 + 약간의 여유
+
+    @staticmethod
+    def preferred_width(columns: int = 2) -> int:
+        """썸네일이 잘리지 않고 한 줄에 columns개가 들어갈 최소 폭을 계산."""
+        cell_w = PageThumbnailWidget.THUMB_W + 8  # _render_thumb에서 캔버스에 +8 여백을 주므로
+        return (
+            ThumbnailPanel.GRID_MARGIN * 2
+            + ThumbnailPanel.GRID_SPACING * (columns - 1)
+            + cell_w * columns
+            + ThumbnailPanel.SCROLLBAR_BUFFER
+        )
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self.columns = 2  # 기본값: 한 줄에 2매씩 미리보기
+        self._thumb_widgets = []
+        self._drag_source_indices = None
+        self._insert_indicator_index = None
+        self._last_shift_anchor = None
+        self._build_generation = 0  # 문서를 새로 열거나 다시 rebuild할 때마다 증가시켜, 오래된 예약 작업을 무시하기 위한 값
+        self._pending_build_index = 0
+        # 썸네일을 드래그하는 동안 마우스가 패널 위/아래 가장자리에 닿아 있으면 자동으로 스크롤시키는 타이머.
+        # (마우스를 가만히 두면 mouseMove 이벤트가 오지 않으므로, 이벤트가 아니라 타이머로 위치를 계속 확인한다)
+        self._autoscroll_timer = QTimer(self)
+        self._autoscroll_timer.setInterval(30)
+        self._autoscroll_timer.timeout.connect(self._on_autoscroll_timer)
+        self._page_offset = 1  # rebuild()에서 문서 쪽수에 따라 0(2쪽 이하) 또는 1(3쪽 이상)로 다시 정해짐
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.scroll = QScrollArea()
+        self.scroll.setWidgetResizable(True)
+        self.scroll.setStyleSheet("QScrollArea { border: none; background-color: rgb(230, 230, 230); }")
+        outer.addWidget(self.scroll)
+
+        self.grid_host = QWidget()
+        self.grid_host.setStyleSheet("background-color: rgb(230, 230, 230);")
+        self.grid_layout = QGridLayout(self.grid_host)
+        self.grid_layout.setContentsMargins(10, 10, 10, 10)
+        self.grid_layout.setSpacing(10)
+        self.scroll.setWidget(self.grid_host)
+
+        # 드래그 중 삽입 위치를 보여주는 파란 형광색 표시선 (grid_host 위에 떠 있음)
+        self.insert_line = QWidget(self.grid_host)
+        self.insert_line.setStyleSheet("background-color: #4FA3FF; border-radius: 1px;")
+        self.insert_line.hide()
+
+        # 스크롤하거나 창 크기가 바뀔 때마다, 그 시점에 화면에 보이는 썸네일만 실제로 렌더링한다.
+        self.scroll.verticalScrollBar().valueChanged.connect(lambda _: self.render_visible_thumbnails())
+
+        # 다른 PDF 파일을 이 페이지뷰 위로 드래그해서 특정 위치에 끼워넣을 수 있도록.
+        # (자식 위젯인 scroll/grid_host/각 썸네일은 acceptDrops를 켜지 않았기 때문에,
+        # Qt가 자동으로 이 ThumbnailPanel까지 이벤트를 올려보내준다 — 그 바깥(문서 뷰 등)에
+        # 놓으면 지금처럼 메인 윈도우가 받아서 "문서 전체 교체"로 처리된다.)
+        self.setAcceptDrops(True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.render_visible_thumbnails()
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
+        if self.win.doc and any(u.toLocalFile().lower().endswith(".pdf") or is_hwp_path(u.toLocalFile())
+                                for u in urls):
+            event.acceptProposedAction()
+
+    def dragMoveEvent(self, event):
+        if not self.win.doc:
+            event.ignore()
+            return
+        local = self.grid_host.mapFromGlobal(self.mapToGlobal(event.pos()))
+        self._show_insert_line(self._nearest_gap_index(local))
+        event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event):
+        self.insert_line.hide()
+
+    def dropEvent(self, event):
+        self.insert_line.hide()
+        if not self.win.doc:
+            event.ignore()
+            return
+        urls = [u.toLocalFile() for u in event.mimeData().urls()]
+        hwp_paths = sorted((p for p in urls if is_hwp_path(p)), key=lambda p: os.path.basename(p).lower())
+        path = None
+        for p in urls:
+            if p.lower().endswith(".pdf"):
+                path = p
+                break
+        if not path and not hwp_paths:
+            event.ignore()
+            return
+        local = self.grid_host.mapFromGlobal(self.mapToGlobal(event.pos()))
+        insert_at = self._nearest_gap_index(local)  # _thumb_widgets 순서 = 문서 페이지 순서라 그대로 삽입 위치로 씀
+        event.acceptProposedAction()
+        if hwp_paths:  # 한글 파일: PDF로 변환한 뒤 같은 방식으로 끼워넣는다
+            self.win.insert_hwp_files(hwp_paths, insert_at)
+        else:
+            self.win.insert_external_pdf(path, insert_at)
+
+    def _clear_widgets(self):
+        for w in self._thumb_widgets:
+            w.setParent(None)
+            w.deleteLater()
+        self._thumb_widgets = []
+        while self.grid_layout.count():
+            self.grid_layout.takeAt(0)
+
+    def rebuild(self):
+        """문서 전체를 기준으로 썸네일 위젯을 처음부터 다시 만든다.
+        (페이지 순서 변경/복사/붙여넣기/잘라내기 이후 호출됨)
+
+        각 썸네일은 처음엔 크기만 맞는 가벼운 회색 플레이스홀더로 만들고(페이지를
+        실제로 렌더링하지 않아 아주 빠름), 실제 페이지 이미지는 스크롤해서 화면에
+        보이는 것만 그때그때 그린다 — 그래서 900쪽짜리 문서를 열어도 시작할 때
+        900장을 전부 렌더링하느라 멈추는 일이 없다."""
+        self._clear_widgets()
+        self._build_generation += 1
+        my_generation = self._build_generation
+        self._pending_build_index = 0
+
+        if not self.win.doc:
+            return
+
+        # TWO 모드와 같은 규칙: 문서가 2쪽 이하면 1쪽부터 나란히, 3쪽 이상이면
+        # 책을 펼친 모양처럼 1쪽 앞에 한 칸을 비우고 오른쪽부터 시작한다.
+        self._page_offset = 1 if len(self.win.doc) >= 3 else 0
+
+        self._build_next_batch(my_generation)
+
+    def _build_next_batch(self, generation: int, batch_size: int = 200):
+        # 그 사이 문서가 바뀌었거나 새 rebuild가 시작됐으면, 이 예전 작업은 조용히 멈춘다.
+        if generation != self._build_generation or not self.win.doc:
+            return
+        doc = self.win.doc
+        total = len(doc)
+        end = min(self._pending_build_index + batch_size, total)
+        for idx in range(self._pending_build_index, end):
+            thumb = PageThumbnailWidget(self, idx)  # 이 시점엔 플레이스홀더만 생성 (가벼움)
+            self._thumb_widgets.append(thumb)
+            # TWO 모드와 같은 규칙(rebuild에서 정한 _page_offset)에 따라 배치
+            row, col = divmod(idx + self._page_offset, self.columns)
+            self.grid_layout.addWidget(thumb, row, col)
+        self._pending_build_index = end
+        self.sync_selection()
+        self.render_visible_thumbnails()  # 지금까지 만들어진 것 중 화면에 보이는 건 바로 렌더링
+
+        if self._pending_build_index < total:
+            QTimer.singleShot(0, lambda: self._build_next_batch(generation, batch_size))
+
+    def _thumb_cell_size(self):
+        """셀 하나의 크기(폭, 높이)를 계산. setFixedSize는 위젯 생성 즉시 반영되기 때문에
+        (실제 화면 위치를 정하는 layout pass를 기다릴 필요 없이) 바로 믿을 수 있는 값이다.
+        문서 대부분은 페이지 크기가 균일하므로 첫 위젯의 크기를 기준으로 삼는다."""
+        if self._thumb_widgets:
+            w = self._thumb_widgets[0]
+            return w.width(), w.height()
+        base = PageThumbnailWidget.THUMB_W + 8
+        return base, base + 52
+
+    def render_visible_thumbnails(self):
+        """지금 스크롤 위치(와 위아래 약간의 여유 범위)에 들어오는 썸네일만 실제로 렌더링한다.
+
+        widget.geometry()는 Qt가 실제로 레이아웃 계산을 한 번 마쳐야만 정확해지는데, 위젯을
+        막 추가한 직후엔 이 계산이 아직 안 끝나 있을 수 있어서(특히 대량으로 한꺼번에 추가할
+        때) geometry() 기반 판정이 타이밍에 따라 틀릴 위험이 있다. 대신 이미 setFixedSize로
+        확정된 셀 크기와, 우리가 직접 정한 배치 규칙(문서가 3쪽 이상이면 1쪽 앞에 한 칸을
+        비우는 TWO 모드식 오프셋 + columns열 그리드)
+        을 이용해 "몇 번째 줄이 지금 화면에 보이는가"를 순수 계산으로 구해서, 그 줄에 속한
+        페이지 인덱스만 렌더링한다. 레이아웃 타이밍에 전혀 의존하지 않아 더 안정적이다."""
+        if not self._thumb_widgets:
+            return
+        cell_w, cell_h = self._thumb_cell_size()
+        row_h = cell_h + self.GRID_SPACING
+        if row_h <= 0:
+            return
+
+        scrollbar = self.scroll.verticalScrollBar()
+        viewport_h = self.scroll.viewport().height()
+        margin = 500  # 스크롤 중 빈 회색 박스가 잠깐 보이는 걸 줄이기 위해 위아래로 미리 렌더링해두는 범위
+        y_top = scrollbar.value() - margin
+        y_bottom = scrollbar.value() + viewport_h + margin
+
+        first_row = max(0, (y_top - self.GRID_MARGIN)) // row_h
+        last_row = max(0, (y_bottom - self.GRID_MARGIN)) // row_h
+
+        total = len(self._thumb_widgets)
+        # idx = row*columns + col - offset 이므로, 행 범위를 페이지 인덱스 범위로 환산
+        offset = self._page_offset
+        first_idx = max(0, int(first_row) * self.columns - offset)
+        last_idx = min(total - 1, (int(last_row) + 1) * self.columns - 1 - offset)
+
+        for idx in range(first_idx, last_idx + 1):
+            thumb = self._thumb_widgets[idx]
+            if not thumb._rendered:
+                thumb.ensure_rendered()
+
+    def sync_selection(self):
+        for thumb in self._thumb_widgets:
+            thumb.set_selected(thumb.page_index in self.win.selected_pages)
+
+    # ---------- 클릭 선택 ----------
+    def handle_thumb_clicked(self, page_index: int, ctrl_held: bool, shift_held: bool):
+        if shift_held and self._last_shift_anchor is not None:
+            lo, hi = sorted((self._last_shift_anchor, page_index))
+            self.win.selected_pages = set(range(lo, hi + 1))
+        elif ctrl_held:
+            if page_index in self.win.selected_pages:
+                self.win.selected_pages.discard(page_index)
+            else:
+                self.win.selected_pages.add(page_index)
+            self._last_shift_anchor = page_index
+        else:
+            if self.win.selected_pages == {page_index}:
+                self.win.selected_pages = set()  # 단독 선택된 페이지를 다시 클릭 -> 전체 해제
+            else:
+                self.win.selected_pages = {page_index}
+            self._last_shift_anchor = page_index
+
+        self.win.current_page = page_index
+        self.sync_selection()
+        # Single: 그 페이지로 이동 / Two: 그 페이지가 속한 스프레드로 이동(좌우 위치도 자동으로 맞음)
+        # / Wide: 그 페이지가 속한 고정 묶음으로 이동 — 선택 상태(selected_pages)는 그대로 유지됨
+        self.win._sync_document_view_to(page_index)
+
+    # ---------- 우클릭 메뉴 ----------
+    def show_context_menu(self, global_pos):
+        win = self.win
+        has_selection = bool(win.selected_pages)
+        has_clipboard = win._page_clipboard is not None and len(win._page_clipboard) > 0
+
+        menu = QMenu(self)
+        copy_action = menu.addAction("복사")
+        cut_action = menu.addAction("잘라내기")
+        paste_action = menu.addAction("붙여넣기")
+        menu.addSeparator()
+        add_blank_action = menu.addAction("빈 페이지 추가")
+        menu.addSeparator()
+        delete_action = menu.addAction("삭제")
+
+        copy_action.setEnabled(has_selection)
+        cut_action.setEnabled(has_selection)
+        paste_action.setEnabled(has_clipboard)
+        add_blank_action.setEnabled(has_selection)
+        delete_action.setEnabled(has_selection)
+
+        chosen = menu.exec_(global_pos)
+        if chosen is copy_action:
+            win.copy_selected_pages()
+        elif chosen is cut_action:
+            win.cut_selected_pages()
+        elif chosen is paste_action:
+            win.paste_pages()
+        elif chosen is add_blank_action:
+            after_index = max(win.selected_pages) if win.selected_pages else win.current_page
+            win.insert_blank_page(after_index)
+        elif chosen is delete_action:
+            win.delete_selected_pages()
+
+    # ---------- 드래그로 순서 변경 ----------
+    def begin_drag(self, page_index: int):
+        if page_index not in self.win.selected_pages:
+            self.win.selected_pages = {page_index}
+            self.sync_selection()
+        self._drag_source_indices = sorted(self.win.selected_pages)
+        QApplication.setOverrideCursor(Qt.ClosedHandCursor)
+        self._autoscroll_timer.start()
+
+    def update_drag_indicator(self, global_pos: QPoint):
+        local = self.grid_host.mapFromGlobal(global_pos)
+        insert_index = self._nearest_gap_index(local)
+        self._show_insert_line(insert_index)
+
+    # 가장자리에서 이 거리(px) 안쪽으로 들어오면 스크롤이 시작되고, 가장자리에 가까울수록 빨라진다
+    AUTOSCROLL_ZONE = 48
+    AUTOSCROLL_MIN_STEP = 4        # 존 진입 직후의 느린 속도 (타이머 한 번당 px)
+    AUTOSCROLL_MAX_STEP = 40       # 가장자리 끝에서의 속도
+    AUTOSCROLL_OUTSIDE_BONUS = 30  # 패널 밖(위/아래)으로 벗어나면 더해지는 최대 추가 속도
+
+    def _autoscroll_step(self, global_pos: QPoint) -> int:
+        """드래그 중 마우스 위치(global_pos)에 따라 이번 틱에 스크롤할 양(px, 위로는 음수)을 계산해
+        실제로 스크롤하고, 실제로 움직인 양을 돌려준다. 스크롤이 필요 없는 위치면 0."""
+        viewport = self.scroll.viewport()
+        local = viewport.mapFromGlobal(global_pos)
+        zone = min(self.AUTOSCROLL_ZONE, max(1, viewport.height() // 3))
+        # 좌우로 한참 벗어난 곳(예: 반대쪽 문서 화면)에 있을 때는 건드리지 않는다
+        if local.x() < -80 or local.x() > viewport.width() + 80:
+            return 0
+        if local.y() < zone:
+            depth = zone - local.y()           # 가장자리에 가까울수록 / 밖으로 나갈수록 커짐
+            direction = -1
+        elif local.y() > viewport.height() - zone:
+            depth = local.y() - (viewport.height() - zone)
+            direction = 1
+        else:
+            return 0
+        ratio = min(depth, zone) / zone
+        step = self.AUTOSCROLL_MIN_STEP + ratio * (self.AUTOSCROLL_MAX_STEP - self.AUTOSCROLL_MIN_STEP)
+        if depth > zone:  # 패널 경계 바깥으로 벗어난 만큼 더 빠르게
+            step += min(depth - zone, 120) / 120 * self.AUTOSCROLL_OUTSIDE_BONUS
+        delta = direction * max(1, int(step))
+        bar = self.scroll.verticalScrollBar()
+        before = bar.value()
+        bar.setValue(before + delta)
+        moved = bar.value() - before
+        if moved:
+            # 스크롤로 썸네일들이 마우스 아래에서 움직였으니 삽입선 위치도 다시 계산
+            self.update_drag_indicator(global_pos)
+        return moved
+
+    def _on_autoscroll_timer(self):
+        # 드래그가 끝났거나(취소/재구성 포함) 마우스 왼쪽 버튼을 이미 뗀 상태면 타이머를 멈춘다
+        if self._drag_source_indices is None or not (QApplication.mouseButtons() & Qt.LeftButton):
+            self._autoscroll_timer.stop()
+            return
+        self._autoscroll_step(QCursor.pos())
+
+    def _nearest_gap_index(self, local_pos: QPoint) -> int:
+        if not self._thumb_widgets:
+            return 0
+        best_index = len(self._thumb_widgets)
+        best_dist = None
+        for i, thumb in enumerate(self._thumb_widgets):
+            geo = thumb.geometry()
+            if not (geo.top() <= local_pos.y() <= geo.bottom()):
+                continue
+            center_x = geo.center().x()
+            if local_pos.x() < center_x:
+                gap_index, dist = i, abs(local_pos.x() - geo.left())
+            else:
+                gap_index, dist = i + 1, abs(local_pos.x() - geo.right())
+            if best_dist is None or dist < best_dist:
+                best_dist = dist
+                best_index = gap_index
+        if best_dist is None:
+            # 어느 행에도 y좌표가 걸리지 않으면(위/아래 빈 여백), 가장 가까운 행을 기준으로 판단
+            best_row_dist = None
+            for i, thumb in enumerate(self._thumb_widgets):
+                geo = thumb.geometry()
+                d = abs(local_pos.y() - geo.center().y())
+                if best_row_dist is None or d < best_row_dist:
+                    best_row_dist = d
+                    best_index = i if local_pos.x() < geo.center().x() else i + 1
+        return best_index
+
+    def _show_insert_line(self, insert_index: int):
+        self._insert_indicator_index = insert_index
+        if insert_index < len(self._thumb_widgets):
+            geo = self._thumb_widgets[insert_index].geometry()
+            x, y, h = geo.left() - 7, geo.top() - 4, geo.height() + 8
+        elif self._thumb_widgets:
+            geo = self._thumb_widgets[-1].geometry()
+            x, y, h = geo.right() + 4, geo.top() - 4, geo.height() + 8
+        else:
+            x, y, h = 10, 10, 40
+        self.insert_line.setGeometry(x, y, 4, h)
+        self.insert_line.show()
+        self.insert_line.raise_()
+
+    def finish_drag(self) -> bool:
+        """실제로 페이지 순서가 바뀌었으면 True, 제자리에 놓여서 아무 변화가 없었으면 False를 반환."""
+        self._autoscroll_timer.stop()
+        QApplication.restoreOverrideCursor()
+        self.insert_line.hide()
+        indices = self._drag_source_indices
+        insert_before = self._insert_indicator_index
+        self._drag_source_indices = None
+        self._insert_indicator_index = None
+        if indices is None or insert_before is None:
+            return False
+        if min(indices) <= insert_before <= max(indices) + 1:
+            return False  # 원래 위치와 실질적으로 같은 자리에 놓은 경우 -> 변화 없음
+        new_pos = self.win.move_pages(indices, insert_before)
+        self.win.selected_pages = set(range(new_pos, new_pos + len(indices)))
+        self.win.refresh_after_edit()
+        return True
+
+
+class EnterSafeLineEdit(QLineEdit):
+    """Enter를 누르면 그 자리에서 이동/검색 등 원하는 동작만 하고, 인쇄 단축키(Enter)로
+    이벤트가 새어나가지 않도록 확실히 소비하는 입력칸. 페이지 번호 입력칸과 검색창에서 씀."""
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.returnPressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def _format_page_number(fmt: str, page_num: int, total: int) -> str:
+    """페이지 번호 표시 서식. fmt: 'number'(1) / 'number_total'(1 / n) / 'dash'(- 1 -)."""
+    if fmt == "number_total":
+        return f"{page_num} / {total}"
+    if fmt == "dash":
+        return f"- {page_num} -"
+    return str(page_num)
+
+
+def _draw_page_number_overlay(
+    painter, page_rect: QRect, text: str, position: str,
+    font_family: str, font_size_pt: float, margin_pt: float, px_per_pt: float,
+):
+    """실제로 그려진 페이지 이미지 영역(page_rect) 기준으로 페이지 번호를 얹어 그린다.
+    원본 PDF는 전혀 건드리지 않고, 인쇄(또는 미리보기) 시점에만 덧씌우는 방식이라
+    실사용해보고 마음에 안 들면 언제든 껐다 켤 수 있고, 원본 파일은 항상 그대로 남는다.
+
+    font_size_pt/margin_pt는 실제 인쇄 크기 기준의 "포인트(pt)" 값이고, px_per_pt는
+    지금 이 page_rect가 실제 페이지의 1pt를 몇 픽셀로 그리고 있는지의 비율이다.
+    이 비율을 곱해서 픽셀 크기를 정하기 때문에, 실제 인쇄든 축소된 미리보기든
+    항상 같은 비례로(예: 진짜 인쇄될 때와 같은 위치/크기 느낌으로) 보인다."""
+    painter.save()
+    font = QFont(font_family)
+    px_size = max(6, round(font_size_pt * px_per_pt))
+    font.setPixelSize(px_size)
+    painter.setFont(font)
+    metrics = painter.fontMetrics()
+    text_w = metrics.horizontalAdvance(text)
+    text_h = metrics.height()
+    margin_px = max(1, round(margin_pt * px_per_pt))
+
+    y = (page_rect.bottom() - margin_px - text_h) if "bottom" in position else (page_rect.top() + margin_px)
+    if position.endswith("center"):
+        x = page_rect.center().x() - text_w // 2
+    elif position.endswith("right"):
+        x = page_rect.right() - margin_px - text_w
+    else:  # left
+        x = page_rect.left() + margin_px
+
+    painter.setPen(QColor(70, 70, 70))
+    painter.drawText(QRect(x, y, text_w + 4, text_h), Qt.AlignLeft | Qt.AlignVCenter, text)
+    painter.restore()
+
+
+# ======================================================================
+#  프린터 드라이버 자체 설정 화면 (Windows 전용, 추가 설치 없이 ctypes로 호출)
+# ======================================================================
+# DEVMODEW 구조체에서 쓰는 위치(바이트 오프셋)와 dmFields 비트
+_DM_OFF = {"fields": 72, "orientation": 76, "paper": 78, "length": 80, "width": 82,
+           "source": 88, "color": 92, "duplex": 94}
+_DMF_ORIENTATION, _DMF_PAPERSIZE, _DMF_DEFAULTSOURCE = 0x1, 0x2, 0x200
+_DMF_COLOR, _DMF_DUPLEX = 0x800, 0x1000
+
+
+def show_driver_properties(printer_name: str, hwnd: int, devmode_in: bytes = None):
+    """프린터 드라이버가 제공하는 자체 설정 화면('인쇄 기본 설정')을 바로 띄운다.
+    확인을 누르면 설정이 담긴 DEVMODE(bytes)를, 취소하면 None을 반환한다.
+    devmode_in이 있으면 그 값을 초기값으로 보여준다(이전에 정한 설정 이어서 편집).
+    Windows가 아니거나 호출에 실패하면 예외를 던진다."""
+    import ctypes
+    from ctypes import wintypes
+    if sys.platform != "win32":
+        raise OSError("Windows에서만 사용할 수 있습니다.")
+    DM_OUT_BUFFER, DM_IN_BUFFER, DM_IN_PROMPT, IDOK = 2, 8, 4, 1
+    winspool = ctypes.WinDLL("winspool.drv", use_last_error=True)
+    winspool.OpenPrinterW.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p]
+    winspool.OpenPrinterW.restype = wintypes.BOOL
+    winspool.ClosePrinter.argtypes = [wintypes.HANDLE]
+    winspool.DocumentPropertiesW.argtypes = [
+        wintypes.HWND, wintypes.HANDLE, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.DWORD]
+    winspool.DocumentPropertiesW.restype = ctypes.c_long
+    handle = wintypes.HANDLE()
+    if not winspool.OpenPrinterW(printer_name, ctypes.byref(handle), None):
+        raise OSError(f"프린터를 열 수 없습니다: {printer_name}")
+    try:
+        size = winspool.DocumentPropertiesW(hwnd, handle, printer_name, None, None, 0)
+        if size <= 0:
+            raise OSError("프린터 설정 정보를 가져오지 못했습니다.")
+        buf_in = ctypes.create_string_buffer(size)
+        if devmode_in and len(devmode_in) == size:
+            ctypes.memmove(buf_in, devmode_in, size)
+        else:  # 처음이면 이 프린터의 기본 설정에서 시작
+            if winspool.DocumentPropertiesW(hwnd, handle, printer_name, buf_in, None, DM_OUT_BUFFER) != IDOK:
+                raise OSError("프린터 기본 설정을 가져오지 못했습니다.")
+        buf_out = ctypes.create_string_buffer(size)
+        res = winspool.DocumentPropertiesW(
+            hwnd, handle, printer_name, buf_out, buf_in, DM_IN_BUFFER | DM_IN_PROMPT | DM_OUT_BUFFER)
+        if res != IDOK:
+            return None
+        return bytes(buf_out.raw)
+    finally:
+        winspool.ClosePrinter(handle)
+
+
+def parse_devmode(dm: bytes) -> dict:
+    """DEVMODE 바이트에서 인쇄에 쓰는 값만 뽑는다. 드라이버가 지정하지 않은 항목은 들어있지 않다."""
+    import struct
+    fields = struct.unpack_from("<I", dm, _DM_OFF["fields"])[0]
+    short = lambda key: struct.unpack_from("<h", dm, _DM_OFF[key])[0]
+    out = {}
+    if fields & _DMF_ORIENTATION:
+        out["orientation"] = short("orientation")        # 1=세로, 2=가로
+    if fields & _DMF_PAPERSIZE:
+        out["paper"] = short("paper")                    # DMPAPER_* 코드 (9=A4, 8=A3 …)
+    if fields & _DMF_DEFAULTSOURCE:
+        out["source"] = short("source")                  # DMBIN_* 코드 (드라이버 고유 트레이는 256 이상)
+    if fields & _DMF_COLOR:
+        out["color"] = short("color")                    # 1=흑백, 2=컬러
+    if fields & _DMF_DUPLEX:
+        out["duplex"] = short("duplex")                  # 1=안 함, 2=긴 쪽, 3=짧은 쪽
+    return out
+
+
+def driver_item_names(printer_name: str) -> dict:
+    """드라이버가 알려주는 용지/트레이의 실제 이름표: {'paper': {코드: 이름}, 'source': {코드: 이름}}."""
+    import ctypes
+    out = {"paper": {}, "source": {}}
+    if sys.platform != "win32":
+        return out
+    try:
+        dc = ctypes.WinDLL("winspool.drv").DeviceCapabilitiesW
+        dc.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_ushort, ctypes.c_void_p, ctypes.c_void_p]
+        dc.restype = ctypes.c_int
+        for key, codes_id, names_id, name_len in (("paper", 2, 16, 64), ("source", 6, 12, 24)):
+            n = dc(printer_name, None, codes_id, None, None)
+            if n <= 0:
+                continue
+            codes = (ctypes.c_ushort * n)()
+            names = ctypes.create_unicode_buffer(n * name_len)
+            dc(printer_name, None, codes_id, ctypes.addressof(codes), None)
+            dc(printer_name, None, names_id, ctypes.addressof(names), None)
+            base = ctypes.addressof(names)
+            for i in range(n):
+                out[key][codes[i]] = ctypes.wstring_at(base + i * name_len * 2, name_len).split("\0")[0]
+    except Exception:
+        pass
+    return out
+
+
+def apply_devmode_to_printer(printer: "QPrinter", info: dict) -> dict:
+    """parse_devmode 결과를 QPrinter에 옮긴다(용지 크기, 급지 트레이, 방향, 색상).
+    반환: 실제로 반영 못 한 항목 이름 목록을 담은 {'failed': [...]}."""
+    failed = []
+    engine = printer.printEngine()
+    # 용지/트레이는 Windows 코드를 그대로 넘겨서(드라이버 고유 용지·트레이 포함) 정확히 그 값이 쓰이게 한다
+    if "paper" in info:
+        try:
+            engine.setProperty(QPrintEngine.PPK_WindowsPageSize, int(info["paper"]))
+        except Exception:
+            failed.append("용지")
+    if "source" in info:
+        try:
+            engine.setProperty(QPrintEngine.PPK_PaperSource, int(info["source"]))
+            if int(engine.property(QPrintEngine.PPK_PaperSource)) != int(info["source"]):
+                failed.append("트레이")  # 설정을 되읽어 봤을 때 값이 다르면 반영되지 않은 것
+        except Exception:
+            failed.append("트레이")
+    if "orientation" in info:
+        printer.setOrientation(QPrinter.Landscape if info["orientation"] == 2 else QPrinter.Portrait)
+    if "color" in info:
+        printer.setColorMode(QPrinter.GrayScale if info["color"] == 1 else QPrinter.Color)
+    return {"failed": failed}
+
+
+class PrintOptionsDialog(QDialog):
+    """Ctrl+P로 여는 상세 인쇄 설정 대화상자."""
+
+    PREVIEW_LONG_SIDE = 300  # 미리보기 용지 그림의 긴 변(px)
+
+    def __init__(self, parent, total_pages: int, current_page_1indexed: int):
+        super().__init__(parent)
+        self.win = parent  # 문서/렌더링 함수 접근용
+        self.setWindowTitle("인쇄")
+        self.total_pages = total_pages
+        self.current_page_1indexed = current_page_1indexed
+
+        outer_layout = QVBoxLayout(self)
+        content_row = QHBoxLayout()
+        outer_layout.addLayout(content_row)
+
+        layout = QVBoxLayout()  # 왼쪽: 옵션들
+        content_row.addLayout(layout)
+
+        # ---- 오른쪽: 미리보기 ----
+        preview_col = QVBoxLayout()
+        preview_title = QLabel("미리보기")
+        preview_title.setStyleSheet("font-weight: bold;")
+        preview_col.addWidget(preview_title)
+        self.preview_label = QLabel()
+        self.preview_label.setAlignment(Qt.AlignCenter)
+        # 가로 방향 미리보기(약 300px)도 잘리지 않도록 폭/높이를 넉넉하게 잡는다
+        self.preview_label.setMinimumSize(self.PREVIEW_LONG_SIDE + 20, self.PREVIEW_LONG_SIDE + 20)
+        self.preview_label.setStyleSheet("background-color: #EFEFEF; border: 1px solid #CCCCCC;")
+        preview_col.addWidget(self.preview_label)
+        # 미리보기 페이지 넘기기: 마우스 휠 또는 ◀ ▶ 버튼 (인쇄 대상 페이지들을 차례로 확인)
+        self._preview_pos = 0
+        nav_row = QHBoxLayout()
+        self.preview_prev_btn = QPushButton("◀")
+        self.preview_next_btn = QPushButton("▶")
+        for b in (self.preview_prev_btn, self.preview_next_btn):
+            b.setFixedWidth(34)
+            b.setFocusPolicy(Qt.NoFocus)  # Enter/스페이스가 이 버튼으로 새어 인쇄가 눌리는 일을 막음
+        self.preview_prev_btn.clicked.connect(lambda: self._step_preview(-1))
+        self.preview_next_btn.clicked.connect(lambda: self._step_preview(1))
+        self.preview_page_label = QLabel("")
+        self.preview_page_label.setAlignment(Qt.AlignCenter)
+        nav_row.addWidget(self.preview_prev_btn)
+        nav_row.addWidget(self.preview_page_label, stretch=1)
+        nav_row.addWidget(self.preview_next_btn)
+        preview_col.addLayout(nav_row)
+        self.preview_label.setToolTip("마우스 휠로 페이지를 넘겨볼 수 있습니다")
+        self.preview_label.installEventFilter(self)
+        preview_col.addStretch()
+        content_row.addLayout(preview_col)
+
+        # ---- 프린터 선택 ----
+        printer_group = QGroupBox("프린터")
+        printer_outer = QVBoxLayout(printer_group)
+        printer_layout = QHBoxLayout()
+        printer_outer.addLayout(printer_layout)
+        self._settings_printer = None  # [용지/트레이 설정]을 거친 QPrinter (인쇄할 때 그대로 재사용)
+        self._settings_printer_name = None  # 위 설정이 어느 프린터용이었는지
+        self._settings_summary = ""         # 프린터 칸 아래에 표시할 설정 요약
+        self._devmode = None                # 드라이버 설정 화면에서 마지막으로 정한 값(다시 열 때 초기값으로 사용)
+        self.printer_combo = QComboBox()
+        printers = QPrinterInfo.availablePrinters()
+        # 예전에(이 대화상자나 Enter 즉시인쇄에서) 골라뒀던 프린터가 있으면 그걸 우선,
+        # 없으면 시스템 기본 프린터를 기본 선택으로 사용
+        preferred_name = None
+        if self.win is not None and hasattr(self.win, "settings"):
+            preferred_name = self.win.settings.value("preferred_printer", None)
+        default_name = preferred_name or QPrinterInfo.defaultPrinter().printerName()
+        default_index = 0
+        for i, p in enumerate(printers):
+            self.printer_combo.addItem(p.printerName())
+            if p.printerName() == default_name:
+                default_index = i
+        if printers:
+            self.printer_combo.setCurrentIndex(default_index)
+        self.printer_combo.currentIndexChanged.connect(self._update_duplex_availability)
+        self.printer_combo.currentIndexChanged.connect(self._reset_printer_settings)
+        printer_layout.addWidget(self.printer_combo, stretch=1)
+        self.printer_settings_btn = QPushButton("설정")
+        self.printer_settings_btn.setToolTip("프린터 드라이버의 설정 화면(용지, 트레이, 화질 등)을 엽니다")
+        self.printer_settings_btn.setEnabled(bool(printers))
+        self.printer_settings_btn.clicked.connect(self._open_printer_settings)
+        printer_layout.addWidget(self.printer_settings_btn)
+        self.printer_settings_label = QLabel("")
+        self.printer_settings_label.setStyleSheet("color: #555555;")
+        self.printer_settings_label.hide()
+        printer_outer.addWidget(self.printer_settings_label)
+        layout.addWidget(printer_group)
+
+        # ---- 인쇄 범위 ----
+        range_group = QGroupBox("인쇄 범위")
+        range_layout = QVBoxLayout(range_group)
+        self.range_all_radio = QRadioButton("모두")
+        self.range_current_radio = QRadioButton(f"현재 페이지 ({current_page_1indexed})")
+        self.range_custom_radio = QRadioButton("페이지 지정")
+        self.range_all_radio.setChecked(True)
+
+        range_layout.addWidget(self.range_all_radio)
+        range_layout.addWidget(self.range_current_radio)
+
+        custom_row = QHBoxLayout()
+        custom_row.addWidget(self.range_custom_radio)
+        self.range_from_spin = QSpinBox()
+        self.range_from_spin.setRange(1, total_pages)
+        self.range_from_spin.setValue(1)
+        self.range_to_spin = QSpinBox()
+        self.range_to_spin.setRange(1, total_pages)
+        self.range_to_spin.setValue(total_pages)
+        custom_row.addWidget(self.range_from_spin)
+        custom_row.addWidget(QLabel("~"))
+        custom_row.addWidget(self.range_to_spin)
+        custom_row.addStretch()
+        range_layout.addLayout(custom_row)
+
+        # ---- 부수 ----
+        copies_row = QHBoxLayout()
+        copies_row.addWidget(QLabel("부수"))
+        self.copies_spin = QSpinBox()
+        self.copies_spin.setRange(1, 99)
+        self.copies_spin.setValue(1)
+        copies_row.addWidget(self.copies_spin)
+        copies_row.addWidget(QLabel("부"))
+        copies_row.addStretch()
+        range_layout.addLayout(copies_row)
+
+        layout.addWidget(range_group)
+
+        range_btn_group = QButtonGroup(self)
+        for rb in (self.range_all_radio, self.range_current_radio, self.range_custom_radio):
+            range_btn_group.addButton(rb)
+
+        def sync_range_spin_enabled():
+            enabled = self.range_custom_radio.isChecked()
+            self.range_from_spin.setEnabled(enabled)
+            self.range_to_spin.setEnabled(enabled)
+
+        self.range_all_radio.toggled.connect(lambda: sync_range_spin_enabled())
+        self.range_current_radio.toggled.connect(lambda: sync_range_spin_enabled())
+        self.range_custom_radio.toggled.connect(lambda: sync_range_spin_enabled())
+        sync_range_spin_enabled()
+
+        # ---- 방향 ----
+        orient_group = QGroupBox("방향")
+        orient_layout = QHBoxLayout(orient_group)
+        self.portrait_radio = QRadioButton("세로")
+        self.landscape_radio = QRadioButton("가로")
+        self.portrait_radio.setChecked(True)
+        orient_layout.addWidget(self.portrait_radio)
+        orient_layout.addWidget(self.landscape_radio)
+        layout.addWidget(orient_group)
+        orient_btn_group = QButtonGroup(self)
+        orient_btn_group.addButton(self.portrait_radio)
+        orient_btn_group.addButton(self.landscape_radio)
+
+        # ---- 모아찍기 (한 면에 2쪽씩) ----
+        collate_group = QGroupBox("모아찍기")
+        collate_layout = QVBoxLayout(collate_group)
+        self.two_up_checkbox = QCheckBox("한 면에 2쪽씩 인쇄 (좌우로 나란히)")
+        collate_layout.addWidget(self.two_up_checkbox)
+        layout.addWidget(collate_group)
+
+        # ---- 페이지 번호 (원본 PDF는 그대로 두고, 인쇄 시점에만 덧씌워 그림) ----
+        page_number_group = QGroupBox("페이지 번호")
+        page_number_layout = QGridLayout(page_number_group)
+        page_number_layout.setHorizontalSpacing(8)
+        page_number_layout.setVerticalSpacing(6)
+
+        settings = self.win.settings if (self.win is not None and hasattr(self.win, "settings")) else None
+        # "페이지 번호 넣기" 자체는 매번 꺼진 채로 시작한다 — 실수로 계속 번호가 찍히는
+        # 걸 막기 위한 안전장치. (위치/서식/글꼴/크기/여백 같은 세부 설정은 이전 값을 그대로 기억함)
+        default_enabled = False
+        default_position = settings.value("page_number_position", "bottom_center") if settings else "bottom_center"
+        default_format = settings.value("page_number_format", "number") if settings else "number"
+        default_font_family = settings.value("page_number_font_family", "맑은 고딕") if settings else "맑은 고딕"
+        default_font_size = settings.value("page_number_font_size", 12, type=int) if settings else 12
+        default_margin = settings.value("page_number_margin", 12, type=int) if settings else 12
+
+        self.page_number_checkbox = QCheckBox("페이지 번호 넣기")
+        self.page_number_checkbox.setChecked(default_enabled)
+        page_number_layout.addWidget(self.page_number_checkbox, 0, 0, 1, 4)
+
+        # 위치
+        self._page_number_positions = [
+            ("하단 가운데", "bottom_center"),
+            ("하단 오른쪽", "bottom_right"),
+            ("하단 왼쪽", "bottom_left"),
+            ("상단 가운데", "top_center"),
+            ("상단 오른쪽", "top_right"),
+            ("상단 왼쪽", "top_left"),
+        ]
+        self.page_number_position_combo = QComboBox()
+        for label, code in self._page_number_positions:
+            self.page_number_position_combo.addItem(label, code)
+        idx = next((i for i, (_, c) in enumerate(self._page_number_positions) if c == default_position), 0)
+        self.page_number_position_combo.setCurrentIndex(idx)
+        page_number_layout.addWidget(QLabel("위치"), 1, 0)
+        page_number_layout.addWidget(self.page_number_position_combo, 1, 1)
+
+        # 서식: 1 / - 1 - / 1 / n
+        self._page_number_formats = [
+            ("1", "number"),
+            ("- 1 -", "dash"),
+            ("1 / n", "number_total"),
+        ]
+        self.page_number_format_combo = QComboBox()
+        for label, code in self._page_number_formats:
+            self.page_number_format_combo.addItem(label, code)
+        idx = next((i for i, (_, c) in enumerate(self._page_number_formats) if c == default_format), 0)
+        self.page_number_format_combo.setCurrentIndex(idx)
+        page_number_layout.addWidget(QLabel("서식"), 1, 2)
+        page_number_layout.addWidget(self.page_number_format_combo, 1, 3)
+
+        # 글꼴
+        self.page_number_font_combo = QFontComboBox()
+        self.page_number_font_combo.setCurrentFont(QFont(default_font_family))
+        page_number_layout.addWidget(QLabel("글꼴"), 2, 0)
+        page_number_layout.addWidget(self.page_number_font_combo, 2, 1)
+
+        # 크기 (pt)
+        self.page_number_font_size_spin = QSpinBox()
+        self.page_number_font_size_spin.setRange(6, 72)
+        self.page_number_font_size_spin.setSuffix(" pt")
+        self.page_number_font_size_spin.setValue(default_font_size)
+        page_number_layout.addWidget(QLabel("크기"), 2, 2)
+        page_number_layout.addWidget(self.page_number_font_size_spin, 2, 3)
+
+        # 여백 (pt) — 페이지 가장자리로부터 번호까지의 거리
+        self.page_number_margin_spin = QSpinBox()
+        self.page_number_margin_spin.setRange(0, 100)
+        self.page_number_margin_spin.setSuffix(" pt")
+        self.page_number_margin_spin.setValue(default_margin)
+        page_number_layout.addWidget(QLabel("여백"), 3, 0)
+        page_number_layout.addWidget(self.page_number_margin_spin, 3, 1)
+
+        # (레이아웃 배치 순서는 아래 "양면 인쇄" 다음으로 미룸 — page_number_group은 만들어두고 나중에 addWidget)
+        self._page_number_sub_controls = [
+            self.page_number_position_combo, self.page_number_format_combo,
+            self.page_number_font_combo, self.page_number_font_size_spin,
+            self.page_number_margin_spin,
+        ]
+
+        def sync_page_number_controls_enabled():
+            enabled = self.page_number_checkbox.isChecked()
+            for w in self._page_number_sub_controls:
+                w.setEnabled(enabled)
+        self.page_number_checkbox.toggled.connect(sync_page_number_controls_enabled)
+        sync_page_number_controls_enabled()
+
+        # ---- 양면 인쇄 ----
+        duplex_group = QGroupBox("양면 인쇄")
+        duplex_layout = QVBoxLayout(duplex_group)
+        self.duplex_none_radio = QRadioButton("안 함")
+        self.duplex_long_radio = QRadioButton("긴 쪽으로 넘김")
+        self.duplex_short_radio = QRadioButton("짧은 쪽으로 넘김")
+        self.duplex_none_radio.setChecked(True)
+        duplex_layout.addWidget(self.duplex_none_radio)
+        duplex_layout.addWidget(self.duplex_long_radio)
+        duplex_layout.addWidget(self.duplex_short_radio)
+        layout.addWidget(duplex_group)
+        duplex_btn_group = QButtonGroup(self)
+        for rb in (self.duplex_none_radio, self.duplex_long_radio, self.duplex_short_radio):
+            duplex_btn_group.addButton(rb)
+
+        # ---- 페이지 번호 (양면 인쇄 다음, 맨 아래에 배치) ----
+        layout.addWidget(page_number_group)
+
+        # ---- 확인/취소 ----
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer_layout.addWidget(buttons)
+
+        self._update_duplex_availability()
+
+        # 옵션이 바뀔 때마다 미리보기 갱신
+        for rb in (self.range_all_radio, self.range_current_radio, self.range_custom_radio):
+            rb.toggled.connect(self._update_preview)
+        self.range_from_spin.valueChanged.connect(self._update_preview)
+        self.range_to_spin.valueChanged.connect(self._update_preview)
+        self.portrait_radio.toggled.connect(self._update_preview)
+        self.landscape_radio.toggled.connect(self._update_preview)
+        self.two_up_checkbox.toggled.connect(self._update_preview)
+        self.page_number_checkbox.toggled.connect(self._update_preview)
+        self.page_number_position_combo.currentIndexChanged.connect(self._update_preview)
+        self.page_number_format_combo.currentIndexChanged.connect(self._update_preview)
+        self.page_number_font_combo.currentFontChanged.connect(self._update_preview)
+        self.page_number_font_size_spin.valueChanged.connect(self._update_preview)
+        self.page_number_margin_spin.valueChanged.connect(self._update_preview)
+
+        self._update_preview()
+
+    # Qt가 아는 표준 급지 구분 중 뜻이 분명한 것만 이름을 붙인다. 드라이버 고유 트레이는 Qt가
+    # 정확히 구분하지 못하고 비슷한 값(예: OnlyOne)으로 돌려줄 수 있어서, 그런 값은 이름을
+    # 단정하지 않고 "프린터 드라이버 설정"으로만 표시한다.
+    _PAPER_SOURCE_NAMES = {
+        QPrinter.Auto: "자동 선택", QPrinter.Lower: "아래쪽 트레이",
+        QPrinter.Middle: "가운데 트레이", QPrinter.Manual: "수동 급지", QPrinter.Cassette: "카세트",
+    }  # (Qt에서 Upper와 OnlyOne은 같은 값(0)이라 기본 상태와 구분할 수 없어 제외)
+
+    def _open_printer_settings(self):
+        """[설정]: 선택된 프린터 드라이버의 자체 설정 화면(인쇄 기본 설정)을 바로 연다.
+        거기서 정한 용지·트레이·방향·색상은 이 대화상자에서 [OK]를 눌러 인쇄할 때 적용된다.
+        (Enter 즉시인쇄에는 이어지지 않고 항상 프린터 기본 설정으로 인쇄됨)
+        Windows가 아니거나 드라이버 화면을 못 열면, 운영체제의 인쇄 창을 대신 연다.
+        Shift를 누른 채 누르면 일부러 그 인쇄 창 방식으로 연다(드라이버 고유 옵션까지 통째로 넘기고 싶을 때)."""
+        name = self.printer_combo.currentText()
+        if not name:
+            return
+        if sys.platform == "win32" and not (QApplication.keyboardModifiers() & Qt.ShiftModifier):
+            try:
+                devmode = show_driver_properties(name, int(self.winId()), self._devmode)
+            except Exception:
+                devmode = False  # 드라이버 화면 호출 실패 -> 아래에서 운영체제 인쇄 창으로 대체
+            if devmode is None:
+                return  # 사용자가 취소
+            if devmode:
+                self._apply_driver_devmode(name, devmode)
+                return
+        self._open_printer_settings_qt(name)
+
+    def _apply_driver_devmode(self, name, devmode):
+        printer = self._settings_printer
+        if printer is None or self._settings_printer_name != name:
+            printer = QPrinter(QPrinter.HighResolution)
+            printer.setPrinterName(name)
+        info = parse_devmode(devmode)
+        result = apply_devmode_to_printer(printer, info)
+        self._settings_printer = printer
+        self._settings_printer_name = name
+        self._devmode = devmode
+        # 설정 화면에서 바꾼 방향/양면을 이 대화상자의 선택에도 반영(인쇄 시에는 이 선택이 최종값)
+        if "orientation" in info:
+            (self.landscape_radio if info["orientation"] == 2 else self.portrait_radio).setChecked(True)
+        if "duplex" in info:
+            radio = {2: self.duplex_long_radio, 3: self.duplex_short_radio}.get(info["duplex"], self.duplex_none_radio)
+            if radio.isEnabled():
+                radio.setChecked(True)
+        # 요약 표시: 드라이버가 알려주는 실제 용지/트레이 이름으로
+        names = driver_item_names(name)
+        parts = []
+        if "paper" in info:
+            parts.append("용지: " + names["paper"].get(info["paper"], f"코드 {info['paper']}"))
+        if "source" in info:
+            parts.append("급지: " + names["source"].get(info["source"], f"코드 {info['source']}"))
+        if "color" in info:
+            parts.append("흑백" if info["color"] == 1 else "컬러")
+        text = "  ·  ".join(parts) if parts else "프린터 설정 적용됨"
+        if result["failed"]:
+            text += f"  (⚠ {', '.join(result['failed'])} 설정은 반영되지 않았을 수 있습니다)"
+        self._settings_summary = text
+        self._refresh_printer_settings_label()
+
+    def _open_printer_settings_qt(self, name):
+        """운영체제(Qt)의 인쇄 창을 열어 설정한다. 창 안의 [기본 설정(속성)] 버튼으로 드라이버 화면에 들어간다."""
+        printer = self._settings_printer
+        if printer is None or self._settings_printer_name != name:
+            printer = QPrinter(QPrinter.HighResolution)
+            printer.setPrinterName(name)
+            printer.setOrientation(self.get_orientation())
+        dlg = QPrintDialog(printer, self)
+        dlg.setWindowTitle("프린터 설정")
+        # 범위·부수는 이 앱의 인쇄 대화상자에서 따로 정하므로, 운영체제 창에서는 최대한 숨긴다
+        dlg.setOptions(QAbstractPrintDialog.PrintDialogOptions())
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        # 운영체제 창에서 다른 프린터를 골랐다면 이 대화상자의 프린터 선택도 맞춰준다
+        chosen = printer.printerName()
+        if chosen and chosen != name:
+            idx = self.printer_combo.findText(chosen)
+            if idx >= 0:
+                self.printer_combo.setCurrentIndex(idx)  # (이때 이전 설정이 초기화되므로 아래에서 다시 저장)
+                name = chosen
+        self._settings_printer = printer
+        self._settings_printer_name = name
+        self._devmode = None
+        # 설정 화면에서 방향을 바꿨다면 이 대화상자의 방향 선택에도 반영(인쇄 시에는 이 선택이 최종값)
+        if printer.orientation() == QPrinter.Landscape:
+            self.landscape_radio.setChecked(True)
+        else:
+            self.portrait_radio.setChecked(True)
+        try:
+            paper = printer.pageLayout().pageSize().name()
+        except Exception:
+            paper = "?"
+        tray = self._PAPER_SOURCE_NAMES.get(printer.paperSource(), "프린터 드라이버 설정")
+        self._settings_summary = f"용지: {paper}  ·  급지: {tray}"
+        self._refresh_printer_settings_label()
+
+    def _refresh_printer_settings_label(self):
+        if self._settings_printer is None:
+            self.printer_settings_label.hide()
+            return
+        self.printer_settings_label.setText(self._settings_summary)
+        self.printer_settings_label.show()
+
+    def _reset_printer_settings(self):
+        """프린터를 바꾸면 이전 프린터에서 정한 설정은 버린다(프린터마다 지원 항목이 다름)."""
+        self._settings_printer = None
+        self._settings_printer_name = None
+        self._devmode = None
+        self._refresh_printer_settings_label()
+
+    def get_configured_printer(self):
+        """[용지/트레이 설정]을 거쳤다면 그 QPrinter(선택된 프린터용), 아니면 None."""
+        if self._settings_printer is not None and \
+                self._settings_printer_name == self.printer_combo.currentText():
+            return self._settings_printer
+        return None
+
+    def _update_duplex_availability(self):
+        """선택된 프린터가 양면 인쇄를 지원하는지 확인해서, 지원 안 하면 옵션을 비활성화."""
+        name = self.printer_combo.currentText()
+        supports_duplex = False
+        for p in QPrinterInfo.availablePrinters():
+            if p.printerName() == name:
+                try:
+                    modes = p.supportedDuplexModes()
+                    supports_duplex = QPrinter.DuplexLongSide in modes or QPrinter.DuplexShortSide in modes
+                except Exception:
+                    supports_duplex = False
+                break
+        self.duplex_long_radio.setEnabled(supports_duplex)
+        self.duplex_short_radio.setEnabled(supports_duplex)
+        if not supports_duplex:
+            self.duplex_none_radio.setChecked(True)
+
+    def _step_preview(self, direction: int):
+        """미리보기를 이전(-1)/다음(+1) 페이지(2쪽씩 모드에서는 한 면)로 넘긴다."""
+        step = 2 if self.get_two_up() else 1
+        self._preview_pos += direction * step
+        self._update_preview()  # 범위를 벗어난 위치는 여기서 알아서 보정됨
+
+    def eventFilter(self, obj, event):
+        if obj is self.preview_label and event.type() == QEvent.Wheel:
+            dy = event.angleDelta().y()
+            if dy:
+                self._step_preview(-1 if dy > 0 else 1)  # 휠 위로 = 이전 페이지
+            return True
+        return super().eventFilter(obj, event)
+
+    def _update_preview(self):
+        """지금 선택된 옵션(방향/2쪽씩/범위)대로 실제 인쇄될 모습을 미리 그려서 보여준다(휠/버튼으로 페이지 넘김)."""
+        if self.win is None or getattr(self.win, "doc", None) is None:
+            return
+        pages = self.get_page_list()
+        if not pages:
+            self.preview_label.clear()
+            self.preview_page_label.setText("")
+            self.preview_prev_btn.setEnabled(False)
+            self.preview_next_btn.setEnabled(False)
+            return
+
+        # 지금 보여줄 위치: 범위/모아찍기 설정이 바뀌어 범위를 벗어났으면 맞춰 당기고, 2쪽씩이면 짝수 칸에 맞춘다
+        step = 2 if self.get_two_up() else 1
+        self._preview_pos = max(0, min(self._preview_pos, (len(pages) - 1) // step * step))
+        self._preview_pos -= self._preview_pos % step
+        pos = self._preview_pos
+        last = min(pos + step, len(pages))
+        self.preview_page_label.setText(
+            f"{pos + 1} / {len(pages)}쪽" if last - pos == 1 else f"{pos + 1}–{last} / {len(pages)}쪽")
+        self.preview_prev_btn.setEnabled(pos > 0)
+        self.preview_next_btn.setEnabled(last < len(pages))
+
+        landscape = self.landscape_radio.isChecked()
+        long_side, short_side = self.PREVIEW_LONG_SIDE, int(self.PREVIEW_LONG_SIDE * 0.71)  # A4 비율(약 1:1.41)
+        canvas_w, canvas_h = (long_side, short_side) if landscape else (short_side, long_side)
+
+        pix = QPixmap(canvas_w, canvas_h)
+        pix.fill(QColor("#EFEFEF"))
+        painter = QPainter(pix)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        margin = 4
+        paper_rect = QRect(margin, margin, canvas_w - margin * 2, canvas_h - margin * 2)
+        # 종이 그림자
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(0, 0, 0, 40))
+        painter.drawRect(paper_rect.adjusted(3, 3, 3, 3))
+        # 종이 본체
+        painter.setBrush(QColor("white"))
+        painter.setPen(QPen(QColor("#B0B0B0"), 1))
+        painter.drawRect(paper_rect)
+
+        if self.get_two_up():
+            gap = 4
+            half_w = (paper_rect.width() - gap) // 2
+            left_rect = QRect(paper_rect.x(), paper_rect.y(), half_w, paper_rect.height())
+            right_rect = QRect(paper_rect.x() + half_w + gap, paper_rect.y(), half_w, paper_rect.height())
+            self._draw_preview_page(painter, left_rect, pages[pos])
+            if pos + 1 < len(pages):
+                self._draw_preview_page(painter, right_rect, pages[pos + 1])
+        else:
+            self._draw_preview_page(painter, paper_rect, pages[pos])
+
+        painter.end()
+        self.preview_label.setPixmap(pix)
+
+    def _draw_preview_page(self, painter, target_rect: QRect, page_num_1indexed: int):
+        img = self.win._render_page_image(page_num_1indexed, scale=0.6)  # 미리보기용이라 저해상도로 충분
+        scaled_size = img.size()
+        scaled_size.scale(target_rect.size(), Qt.KeepAspectRatio)
+        x_off = target_rect.x() + (target_rect.width() - scaled_size.width()) // 2
+        y_off = target_rect.y() + (target_rect.height() - scaled_size.height()) // 2
+        painter.save()
+        painter.setViewport(x_off, y_off, scaled_size.width(), scaled_size.height())
+        painter.setWindow(img.rect())
+        painter.drawImage(0, 0, img)
+        painter.restore()
+        if self.get_page_number_enabled():
+            page = self.win.doc[page_num_1indexed - 1]
+            page_height_pt = page.rect.height
+            page_rect = QRect(x_off, y_off, scaled_size.width(), scaled_size.height())
+            px_per_pt = (scaled_size.height() / page_height_pt) if page_height_pt else 1.0
+            text = _format_page_number(self.get_page_number_format(), page_num_1indexed, self.total_pages)
+            _draw_page_number_overlay(
+                painter, page_rect, text, self.get_page_number_position(),
+                self.get_page_number_font_family(), self.get_page_number_font_size(),
+                self.get_page_number_margin(), px_per_pt,
+            )
+
+    def get_page_list(self):
+        """1부터 시작하는 페이지 번호 리스트로, 실제 인쇄할 페이지들을 반환."""
+        if self.range_all_radio.isChecked():
+            return list(range(1, self.total_pages + 1))
+        if self.range_current_radio.isChecked():
+            return [self.current_page_1indexed]
+        lo = min(self.range_from_spin.value(), self.range_to_spin.value())
+        hi = max(self.range_from_spin.value(), self.range_to_spin.value())
+        return list(range(lo, hi + 1))
+
+    def get_copies(self):
+        return self.copies_spin.value()
+
+    def get_printer_name(self):
+        return self.printer_combo.currentText()
+
+    def get_orientation(self):
+        return QPrinter.Landscape if self.landscape_radio.isChecked() else QPrinter.Portrait
+
+    def get_two_up(self):
+        return self.two_up_checkbox.isChecked()
+
+    def get_page_number_enabled(self):
+        return self.page_number_checkbox.isChecked()
+
+    def get_page_number_position(self):
+        return self.page_number_position_combo.currentData()
+
+    def get_page_number_format(self):
+        return self.page_number_format_combo.currentData()
+
+    def get_page_number_font_family(self):
+        return self.page_number_font_combo.currentFont().family()
+
+    def get_page_number_font_size(self):
+        return self.page_number_font_size_spin.value()
+
+    def get_page_number_margin(self):
+        return self.page_number_margin_spin.value()
+
+    def get_duplex_mode(self):
+        if self.duplex_long_radio.isChecked():
+            return QPrinter.DuplexLongSide
+        if self.duplex_short_radio.isChecked():
+            return QPrinter.DuplexShortSide
+        return QPrinter.DuplexNone
+
+
+class MergeDialog(QDialog):
+    """병합할 PDF들을 고르고 합칠 순서를 정하는 대화상자.
+
+    파일을 추가할 때마다 그 자리에서 바로 열어서(암호가 걸려 있으면 암호도 그때 물어봄)
+    쪽수를 확인해 목록에 보여준다. 목록은 위에서 아래 순서 그대로 병합되며, 드래그하거나
+    [위로]/[아래로] 버튼으로 순서를 바꿀 수 있다. (운영체제 파일 선택창은 클릭한 순서가 아니라
+    이름순으로 돌려주기 때문에, 순서를 정하는 단계가 따로 필요하다.)
+    각 항목은 열어둔 fitz 문서를 함께 들고 있고, 대화상자를 닫을 때(취소 시) 자동으로
+    닫는다. 병합을 확정한 경우에는 호출한 쪽이 close_all_docs()로 정리한다."""
+
+    _PATH_ROLE = Qt.UserRole
+    _DOC_ROLE = Qt.UserRole + 1
+
+    def __init__(self, parent, open_pdf_func, start_dir: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("PDF 병합")
+        self.resize(560, 420)
+        self.setAcceptDrops(True)  # 파일 탐색기에서 PDF를 끌어다 놓아 추가할 수 있도록
+        self._open_pdf = open_pdf_func  # 경로 -> 인증까지 끝난 fitz 문서 또는 None
+        self.last_dir = start_dir
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("PDF 파일을 추가하세요. 목록의 순서대로 병합됩니다."))
+
+        body = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)  # 드래그로 순서 변경
+        self.list.itemSelectionChanged.connect(self._refresh_state)
+        self.list.model().rowsMoved.connect(self._refresh_state)
+        body.addWidget(self.list, stretch=1)
+
+        side = QVBoxLayout()
+        self.add_btn = QPushButton("파일 추가...")
+        self.remove_btn = QPushButton("제거")
+        self.up_btn = QPushButton("▲ 위로")
+        self.down_btn = QPushButton("▼ 아래로")
+        self.add_btn.clicked.connect(self._add_files)
+        self.remove_btn.clicked.connect(self._remove_selected)
+        self.up_btn.clicked.connect(lambda: self._move_selected(-1))
+        self.down_btn.clicked.connect(lambda: self._move_selected(1))
+        for b in (self.add_btn, self.remove_btn, self.up_btn, self.down_btn):
+            side.addWidget(b)
+        side.addStretch()
+        body.addLayout(side)
+        layout.addLayout(body, stretch=1)
+
+        self.summary_label = QLabel("")
+        layout.addWidget(self.summary_label)
+
+        self.buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        self.buttons.button(QDialogButtonBox.Ok).setText("병합")
+        self.buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        self.buttons.accepted.connect(self.accept)
+        self.buttons.rejected.connect(self.reject)
+        layout.addWidget(self.buttons)
+        self._refresh_state()
+
+    # ---------- 목록 조작 ----------
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(self, "병합할 PDF 선택", self.last_dir, "PDF Files (*.pdf)")
+        self._add_paths(paths)
+
+    def _add_paths(self, paths):
+        """여러 파일을 한꺼번에 추가할 때 쓰는 공용 처리 — 파일 선택창(버튼)과 드래그앤드롭이
+        똑같이 이 메서드를 거친다. 한 번에 여러 개를 추가하는 경우, 운영체제나 드래그 소스마다
+        순서가 제각각이라(예: 끌어온 순서가 그대로 보장되지 않음) 파일명 기준으로 정렬해서
+        항상 같은, 예측 가능한 순서로 들어가게 한다."""
+        for path in sorted(paths, key=lambda p: os.path.basename(p).lower()):
+            self.last_dir = os.path.dirname(path)
+            doc = self._open_pdf(path)  # 손상/암호 취소면 None(안내창은 이 함수 안에서 이미 처리됨)
+            if doc is None:
+                continue
+            if len(doc) == 0:
+                doc.close()
+                QMessageBox.warning(self, "PDF 병합", f"쪽이 없는 PDF라서 제외했습니다.\n{os.path.basename(path)}")
+                continue
+            item = QListWidgetItem(f"{os.path.basename(path)}  ({len(doc)}쪽)")
+            item.setToolTip(path)
+            item.setData(self._PATH_ROLE, path)
+            item.setData(self._DOC_ROLE, doc)
+            self.list.addItem(item)
+        self._refresh_state()
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and any(u.toLocalFile().lower().endswith(".pdf") for u in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [
+            u.toLocalFile() for u in event.mimeData().urls()
+            if u.toLocalFile().lower().endswith(".pdf")
+        ]
+        if paths:
+            self._add_paths(paths)
+        event.acceptProposedAction()
+
+    def _remove_selected(self):
+        for item in self.list.selectedItems():
+            doc = item.data(self._DOC_ROLE)
+            # 항목을 목록에서 먼저 빼고 나서 문서를 닫는다. 순서가 반대면, 항목이 빠지는 도중에
+            # 돌아가는 화면 갱신이 이미 닫힌 문서의 쪽수를 읽으려다 오류가 난다.
+            self.list.takeItem(self.list.row(item))
+            if doc is not None:
+                doc.close()
+        self._refresh_state()
+
+    def _move_selected(self, delta: int):
+        rows = sorted(self.list.row(i) for i in self.list.selectedItems())
+        if not rows:
+            return
+        if delta < 0:
+            if rows[0] == 0:
+                return
+            order = rows
+        else:
+            if rows[-1] == self.list.count() - 1:
+                return
+            order = list(reversed(rows))
+        for r in order:
+            item = self.list.takeItem(r)
+            self.list.insertItem(r + delta, item)
+            item.setSelected(True)
+        self._refresh_state()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete and self.list.hasFocus():
+            self._remove_selected()
+            return
+        super().keyPressEvent(event)
+
+    def _refresh_state(self, *args):
+        count = self.list.count()
+        total_pages = 0
+        for i in range(count):
+            doc = self.list.item(i).data(self._DOC_ROLE)
+            if doc is not None and not doc.is_closed:  # 방어: 닫힌 문서는 쪽수를 읽을 수 없다
+                total_pages += len(doc)
+        self.summary_label.setText(f"{count}개 파일, 총 {total_pages}쪽" if count else "추가된 파일이 없습니다")
+        has_sel = bool(self.list.selectedItems())
+        self.remove_btn.setEnabled(has_sel)
+        self.up_btn.setEnabled(has_sel)
+        self.down_btn.setEnabled(has_sel)
+        self.buttons.button(QDialogButtonBox.Ok).setEnabled(count >= 2)  # 1개만으로는 병합할 게 없음
+
+    # ---------- 결과 / 정리 ----------
+    def entries(self):
+        """현재 목록 순서대로 [(경로, 열어둔 fitz 문서), ...]를 반환."""
+        return [
+            (self.list.item(i).data(self._PATH_ROLE), self.list.item(i).data(self._DOC_ROLE))
+            for i in range(self.list.count())
+        ]
+
+    def close_all_docs(self):
+        for _path, doc in self.entries():
+            try:
+                doc.close()
+            except Exception:
+                pass
+
+    def reject(self):
+        self.close_all_docs()  # 취소하면 열어뒀던 파일들을 전부 놓아준다(파일 잠김 방지)
+        super().reject()
+
+
+# ======================================================================
+#  HWP / HWPX -> PDF 변환 (한컴오피스 한글 COM 자동화, Windows 전용)
+# ======================================================================
+HWP_EXTS = (".hwp", ".hwpx")
+
+
+def is_hwp_path(path: str) -> bool:
+    return path.lower().endswith(HWP_EXTS)
+
+
+def collect_hwp_files(inputs, recursive: bool = False):
+    """파일/폴더 경로 목록에서 hwp·hwpx 파일만 모아 절대경로 목록으로 돌려준다.
+    폴더는 안의 hwp/hwpx를 이름순으로 모으고(recursive면 하위 폴더까지), 한글이 만드는
+    임시 파일('~$'로 시작)은 제외한다. 지원하지 않는 항목은 조용히 건너뛴다."""
+    files = []
+    for item in inputs:
+        item = os.path.abspath(os.path.expanduser(item))
+        if os.path.isdir(item):
+            found = []
+            if recursive:
+                for root, _dirs, names in os.walk(item):
+                    found += [os.path.join(root, n) for n in names]
+            else:
+                found = [os.path.join(item, n) for n in os.listdir(item)]
+            files += sorted(
+                (f for f in found
+                 if os.path.isfile(f) and is_hwp_path(f) and not os.path.basename(f).startswith("~$")),
+                key=lambda f: f.lower())
+        elif os.path.isfile(item) and is_hwp_path(item):
+            files.append(item)
+    return files
+
+
+def _unique_path(path: str, used=()) -> str:
+    """이미 있거나(디스크) used에 들어 있는 이름이면 '이름_2.pdf', '이름_3.pdf'… 로 피한다."""
+    base, ext = os.path.splitext(path)
+    cand, n = path, 2
+    while os.path.exists(cand) or cand.lower() in used:
+        cand = f"{base}_{n}{ext}"
+        n += 1
+    return cand
+
+
+class HancomConverter:
+    """한컴오피스 한글을 COM으로 조종해 hwp/hwpx를 PDF로 저장한다.
+    Windows + 한컴오피스 한글 + pywin32(pip install pywin32)가 필요하다.
+    COM은 CoInitialize를 호출한 바로 그 스레드에서만 써야 하므로, 생성부터 close()까지
+    반드시 같은 스레드(HwpConvertWorker.run)에서 사용한다."""
+
+    def __init__(self, visible: bool = False):
+        if sys.platform != "win32":
+            raise RuntimeError("한글(한컴오피스) 변환은 Windows에서만 사용할 수 있습니다.")
+        try:
+            import pythoncom
+            import win32com.client as wc
+        except ImportError:
+            raise RuntimeError("pywin32가 설치되어 있지 않습니다.\n설치: pip install pywin32")
+        self._pythoncom = pythoncom
+        pythoncom.CoInitialize()
+        try:
+            try:
+                self.hwp = wc.gencache.EnsureDispatch("HWPFrame.HwpObject")
+            except Exception:
+                self.hwp = wc.Dispatch("HWPFrame.HwpObject")
+        except Exception as e:
+            pythoncom.CoUninitialize()
+            raise RuntimeError(
+                "한글(한컴오피스) 자동화를 시작할 수 없습니다.\n"
+                f"원인: {e}\n\n한컴오피스 한글이 설치되어 있는지 확인해 주세요.")
+        # 파일 접근 보안 팝업 방지 (보안모듈이 레지스트리에 등록되어 있어야 효과가 있음)
+        try:
+            self.hwp.RegisterModule("FilePathCheckDevice", "FilePathCheckerModule")
+        except Exception:
+            pass
+        try:
+            self.hwp.XHwpWindows.Item(0).Visible = bool(visible)
+        except Exception:
+            pass
+
+    def convert(self, src: str, dst: str):
+        hwp = self.hwp
+        if not hwp.Open(str(src), "", "lock:false;forceopen:true"):
+            raise RuntimeError("문서를 열지 못했습니다.")
+        try:
+            if not hwp.SaveAs(str(dst), "PDF", ""):
+                raise RuntimeError("PDF 저장에 실패했습니다.")
+        finally:
+            try:
+                hwp.Clear(1)  # 변경 내용 버리고 문서 닫기
+            except Exception:
+                pass
+
+    def close(self):
+        try:
+            self.hwp.Quit()
+        except Exception:
+            pass
+        try:
+            self._pythoncom.CoUninitialize()
+        except Exception:
+            pass
+
+
+class HwpConvertWorker(QThread):
+    """jobs [(원본 hwp, 저장할 pdf), ...]를 순서대로 변환하는 작업 스레드.
+    한글 COM 호출은 오래 걸리고 화면을 얼려버리므로 화면 스레드와 분리해서 돌린다.
+    file_finished의 status: 'ok' 성공 / 'fail' 실패 / 'skip' 건너뜀(이미 존재·취소)."""
+
+    file_started = pyqtSignal(int)
+    file_finished = pyqtSignal(int, str, str)  # (번호, status, 메시지)
+    fatal = pyqtSignal(str)                    # 한글 자체를 못 띄운 경우
+
+    converter_factory = HancomConverter  # (테스트에서 가짜 변환기로 바꿔 끼우는 지점)
+
+    def __init__(self, jobs, visible=False, overwrite=False, parent=None):
+        super().__init__(parent)
+        self.jobs = list(jobs)
+        self.visible = visible
+        self.overwrite = overwrite
+        self._cancel = False
+
+    def cancel(self):
+        """다음 파일부터 중단한다(이미 진행 중인 파일의 한글 작업은 끝날 때까지 기다려야 함)."""
+        self._cancel = True
+
+    def run(self):
+        try:
+            conv = self.converter_factory(self.visible)
+        except Exception as e:
+            self.fatal.emit(str(e))
+            return
+        try:
+            for i, (src, dst) in enumerate(self.jobs):
+                if self._cancel:
+                    self.file_finished.emit(i, "skip", "취소됨")
+                    continue
+                if os.path.exists(dst) and not self.overwrite:
+                    self.file_finished.emit(i, "skip", "이미 같은 이름의 PDF가 있음")
+                    continue
+                self.file_started.emit(i)
+                try:
+                    conv.convert(src, dst)
+                    if not os.path.isfile(dst):
+                        raise RuntimeError("PDF 파일이 만들어지지 않았습니다.")
+                    self.file_finished.emit(i, "ok", dst)
+                except Exception as e:
+                    self.file_finished.emit(i, "fail", str(e))
+        finally:
+            conv.close()
+
+
+class HwpToPdfDialog(QDialog):
+    """[HWP-PDF 변환] 대화상자: 여러 한글 파일을 목록에 모아 한꺼번에 PDF로 바꾼다.
+    파일/폴더 추가·끌어놓기, 순서 변경, 저장 폴더 선택, 덮어쓰기, 하나로 합치기,
+    한글 창 표시 옵션을 제공한다."""
+
+    _PATH_ROLE = Qt.UserRole
+    _STATUS_TEXT = {"wait": "대기", "run": "변환 중", "ok": "완료", "fail": "실패", "skip": "건너뜀"}
+
+    def __init__(self, parent, settings, initial_paths=None, start_dir: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle("HWP-PDF 변환")
+        self.resize(640, 520)
+        self.setAcceptDrops(True)
+        self.settings = settings
+        self.last_dir = start_dir
+        self._worker = None
+        self._tmpdir = None
+        self._jobs = []
+        self._statuses = {}   # 항목 번호 -> (status, 메시지)
+        self._merge_after = False
+        self._fatal = None
+        self.output_dir = None
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel("한글(hwp, hwpx) 파일이나 폴더를 추가하세요 (끌어놓기 가능). 한컴오피스 한글이 설치된 Windows에서만 동작합니다."))
+
+        body = QHBoxLayout()
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.list.setDragDropMode(QAbstractItemView.InternalMove)
+        self.list.itemSelectionChanged.connect(self._refresh_state)
+        self.list.model().rowsMoved.connect(self._refresh_state)
+        body.addWidget(self.list, stretch=1)
+        side = QVBoxLayout()
+        self.add_btn = QPushButton("파일 추가...")
+        self.add_dir_btn = QPushButton("폴더 추가...")
+        self.remove_btn = QPushButton("제거")
+        self.up_btn = QPushButton("▲ 위로")
+        self.down_btn = QPushButton("▼ 아래로")
+        self.add_btn.clicked.connect(self._add_files)
+        self.add_dir_btn.clicked.connect(self._add_folder)
+        self.remove_btn.clicked.connect(self._remove_selected)
+        self.up_btn.clicked.connect(lambda: self._move_selected(-1))
+        self.down_btn.clicked.connect(lambda: self._move_selected(1))
+        for b in (self.add_btn, self.add_dir_btn, self.remove_btn, self.up_btn, self.down_btn):
+            side.addWidget(b)
+        side.addStretch()
+        body.addLayout(side)
+        layout.addLayout(body, stretch=1)
+
+        opt = QGroupBox("옵션")
+        ov = QVBoxLayout(opt)
+        self.same_dir_rb = QRadioButton("원본과 같은 폴더에 저장")
+        self.custom_dir_rb = QRadioButton("지정한 폴더에 저장")
+        outdir = self.settings.value("hwp_outdir", "") or ""
+        (self.custom_dir_rb if outdir else self.same_dir_rb).setChecked(True)
+        ov.addWidget(self.same_dir_rb)
+        row = QHBoxLayout()
+        row.addWidget(self.custom_dir_rb)
+        self.outdir_edit = QLineEdit(outdir)
+        self.outdir_edit.setReadOnly(True)
+        self.browse_btn = QPushButton("찾아보기...")
+        self.browse_btn.clicked.connect(self._browse_outdir)
+        row.addWidget(self.outdir_edit, stretch=1)
+        row.addWidget(self.browse_btn)
+        ov.addLayout(row)
+        self.recursive_cb = QCheckBox("폴더 추가 시 하위 폴더까지 포함")
+        self.overwrite_cb = QCheckBox("같은 이름의 PDF가 있으면 덮어쓰기 (끄면 건너뜀)")
+        self.merge_cb = QCheckBox("목록 순서대로 PDF 하나로 합치기 (개별 PDF는 따로 저장하지 않음)")
+        self.show_cb = QCheckBox("변환 중 한글 창 표시 (보안 확인창이 뜨는 경우 켜세요)")
+        self.overwrite_cb.setChecked(self.settings.value("hwp_overwrite", False, type=bool))
+        self.show_cb.setChecked(self.settings.value("hwp_show_window", False, type=bool))
+        for cb in (self.recursive_cb, self.overwrite_cb, self.merge_cb, self.show_cb):
+            ov.addWidget(cb)
+        layout.addWidget(opt)
+
+        self.progress = QProgressBar()
+        self.progress.setTextVisible(True)
+        layout.addWidget(self.progress)
+        self.summary_label = QLabel("")
+        layout.addWidget(self.summary_label)
+
+        brow = QHBoxLayout()
+        self.open_dir_btn = QPushButton("출력 폴더 열기")
+        self.open_dir_btn.clicked.connect(self._open_output_dir)
+        self.open_dir_btn.hide()
+        self.start_btn = QPushButton("변환 시작")
+        self.start_btn.setDefault(True)
+        self.start_btn.clicked.connect(self._start)
+        self.cancel_btn = QPushButton("취소")
+        self.cancel_btn.clicked.connect(self._cancel_running)
+        self.cancel_btn.hide()
+        self.close_btn = QPushButton("닫기")
+        self.close_btn.clicked.connect(self.reject)
+        brow.addWidget(self.open_dir_btn)
+        brow.addStretch()
+        for b in (self.start_btn, self.cancel_btn, self.close_btn):
+            brow.addWidget(b)
+        layout.addLayout(brow)
+
+        if initial_paths:
+            self._add_paths(initial_paths)
+        self._refresh_state()
+
+    # ---------- 목록 조작 ----------
+    def _paths(self):
+        return [self.list.item(i).data(self._PATH_ROLE) for i in range(self.list.count())]
+
+    def _item_text(self, path, status="wait", msg=""):
+        s = self._STATUS_TEXT[status]
+        extra = f" — {msg}" if msg and status in ("fail", "skip") else ""
+        return f"[{s}] {os.path.basename(path)}{extra}"
+
+    def _add_paths(self, inputs):
+        existing = {p.lower() for p in self._paths()}
+        added = 0
+        for path in collect_hwp_files(inputs, self.recursive_cb.isChecked()):
+            if path.lower() in existing:
+                continue
+            existing.add(path.lower())
+            item = QListWidgetItem(self._item_text(path))
+            item.setToolTip(path)
+            item.setData(self._PATH_ROLE, path)
+            self.list.addItem(item)
+            self.last_dir = os.path.dirname(path)
+            added += 1
+        self._refresh_state()
+        return added
+
+    def _add_files(self):
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "한글 파일 선택", self.last_dir, "한글 문서 (*.hwp *.hwpx)")
+        if paths:
+            self._add_paths(sorted(paths, key=lambda p: os.path.basename(p).lower()))
+
+    def _add_folder(self):
+        d = QFileDialog.getExistingDirectory(self, "폴더 선택", self.last_dir)
+        if d:
+            self.last_dir = d
+            if not self._add_paths([d]):
+                QMessageBox.information(self, "HWP-PDF 변환", "그 폴더에서 hwp/hwpx 파일을 찾지 못했습니다.")
+
+    def _remove_selected(self):
+        for item in self.list.selectedItems():
+            self.list.takeItem(self.list.row(item))
+        self._refresh_state()
+
+    def _move_selected(self, delta):
+        rows = sorted(self.list.row(i) for i in self.list.selectedItems())
+        if not rows:
+            return
+        if delta < 0 and rows[0] == 0 or delta > 0 and rows[-1] == self.list.count() - 1:
+            return
+        for r in (rows if delta < 0 else reversed(rows)):
+            it = self.list.takeItem(r)
+            self.list.insertItem(r + delta, it)
+            it.setSelected(True)
+        self._refresh_state()
+
+    def dragEnterEvent(self, event):
+        if event.mimeData().hasUrls() and not self._running():
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        paths = [u.toLocalFile() for u in event.mimeData().urls() if u.toLocalFile()]
+        paths.sort(key=lambda p: os.path.basename(p).lower())
+        self._add_paths(paths)
+        event.acceptProposedAction()
+
+    def _browse_outdir(self):
+        d = QFileDialog.getExistingDirectory(self, "저장할 폴더 선택", self.outdir_edit.text() or self.last_dir)
+        if d:
+            self.outdir_edit.setText(d)
+            self.custom_dir_rb.setChecked(True)
+
+    # ---------- 상태 ----------
+    def _running(self):
+        return self._worker is not None and self._worker.isRunning()
+
+    def _refresh_state(self):
+        running = self._running()
+        count = self.list.count()
+        has_sel = bool(self.list.selectedItems())
+        self.summary_label.setText(
+            self.summary_label.text() if (running or self._statuses) else
+            (f"{count}개 파일" if count else "추가된 파일이 없습니다"))
+        self.start_btn.setEnabled(count > 0 and not running)
+        for w in (self.add_btn, self.add_dir_btn, self.browse_btn, self.same_dir_rb, self.custom_dir_rb,
+                  self.recursive_cb, self.overwrite_cb, self.merge_cb, self.show_cb, self.list):
+            w.setEnabled(not running)
+        for w in (self.remove_btn, self.up_btn, self.down_btn):
+            w.setEnabled(has_sel and not running)
+        self.cancel_btn.setVisible(running)
+        self.close_btn.setEnabled(not running)
+
+    # ---------- 변환 ----------
+    def _start(self):
+        paths = self._paths()
+        if not paths:
+            return
+        outdir = None
+        if self.custom_dir_rb.isChecked():
+            outdir = self.outdir_edit.text().strip()
+            if not outdir:
+                QMessageBox.warning(self, "HWP-PDF 변환", "저장할 폴더를 지정해 주세요.")
+                return
+        self.settings.setValue("hwp_outdir", outdir or "")
+        self.settings.setValue("hwp_overwrite", self.overwrite_cb.isChecked())
+        self.settings.setValue("hwp_show_window", self.show_cb.isChecked())
+
+        self._merge_after = self.merge_cb.isChecked()
+        overwrite = self.overwrite_cb.isChecked()
+        jobs, used = [], set()
+        try:
+            if self._merge_after:
+                self._tmpdir = tempfile.mkdtemp(prefix="mongpdf_hwp_")
+                overwrite = True
+                for i, src in enumerate(paths):
+                    stem = os.path.splitext(os.path.basename(src))[0]
+                    jobs.append((src, os.path.join(self._tmpdir, f"{i:03d}_{stem}.pdf")))
+                self.output_dir = outdir or os.path.dirname(paths[0])
+            else:
+                if outdir:
+                    os.makedirs(outdir, exist_ok=True)
+                for src in paths:
+                    d = outdir or os.path.dirname(src)
+                    dst = os.path.join(d, os.path.splitext(os.path.basename(src))[0] + ".pdf")
+                    if outdir:
+                        # 서로 다른 폴더의 같은 이름 파일이 한 폴더로 모이면 덮어쓰지 않도록 번호를 붙인다
+                        dst = _unique_path(dst, used) if dst.lower() in used else dst
+                    used.add(dst.lower())
+                    jobs.append((src, dst))
+                self.output_dir = outdir or os.path.dirname(paths[0])
+        except OSError as e:
+            QMessageBox.warning(self, "HWP-PDF 변환", f"저장 폴더를 준비하지 못했습니다.\n{e}")
+            return
+
+        self._jobs = jobs
+        self._statuses = {}
+        self._fatal = None
+        for i, p in enumerate(paths):
+            self.list.item(i).setText(self._item_text(p))
+        self.progress.setRange(0, len(jobs))
+        self.progress.setValue(0)
+        self.open_dir_btn.hide()
+        self.summary_label.setText("한글을 실행하는 중...")
+        self._worker = HwpConvertWorker(jobs, visible=self.show_cb.isChecked(),
+                                        overwrite=overwrite, parent=self)
+        self._worker.file_started.connect(self._on_file_started)
+        self._worker.file_finished.connect(self._on_file_finished)
+        self._worker.fatal.connect(self._on_fatal)
+        self._worker.finished.connect(self._on_worker_finished)
+        self._worker.start()
+        self._refresh_state()
+
+    def _on_file_started(self, i):
+        self.list.item(i).setText(self._item_text(self._paths()[i], "run"))
+        self.summary_label.setText(f"변환 중... ({i + 1}/{len(self._jobs)})")
+
+    def _on_file_finished(self, i, status, msg):
+        self._statuses[i] = (status, msg)
+        self.list.item(i).setText(self._item_text(self._paths()[i], status, msg))
+        self.progress.setValue(len(self._statuses))
+
+    def _on_fatal(self, msg):
+        self._fatal = msg
+
+    def _cancel_running(self):
+        if self._worker:
+            self._worker.cancel()
+            self.summary_label.setText("취소하는 중... (진행 중인 파일이 끝나면 멈춥니다)")
+            self.cancel_btn.setEnabled(False)
+
+    def _on_worker_finished(self):
+        self._worker.wait()
+        self._worker = None
+        statuses = [self._statuses.get(i, ("skip", "")) for i in range(len(self._jobs))]
+        ok = sum(1 for s, _ in statuses if s == "ok")
+        fail = sum(1 for s, _ in statuses if s == "fail")
+        skip = sum(1 for s, _ in statuses if s == "skip")
+        msg = f"성공 {ok} / 실패 {fail} / 건너뜀 {skip}"
+        if self._fatal:
+            QMessageBox.warning(self, "HWP-PDF 변환", self._fatal)
+            msg = "변환을 시작하지 못했습니다."
+        elif self._merge_after and ok:
+            merged = self._merge_results([self._jobs[i] for i, (s, _) in enumerate(statuses) if s == "ok"])
+            if merged:
+                msg += f"  ·  합친 파일: {os.path.basename(merged)}"
+                self.output_dir = os.path.dirname(merged)
+        if self._tmpdir:
+            shutil.rmtree(self._tmpdir, ignore_errors=True)
+            self._tmpdir = None
+        self.summary_label.setText(msg)
+        self._refresh_state()
+        if ok and not self._fatal:
+            self.open_dir_btn.show()
+
+    def _merge_results(self, ok_jobs):
+        """변환에 성공한 임시 PDF들을 목록 순서대로 이어붙여, 사용자가 고른 위치에 저장한다."""
+        default = os.path.join(self.output_dir or "", "HWP_병합.pdf")
+        target, _ = QFileDialog.getSaveFileName(self, "합친 PDF 저장", default, "PDF Files (*.pdf)")
+        if not target:
+            QMessageBox.information(self, "HWP-PDF 변환", "합친 파일을 저장하지 않았습니다.")
+            return None
+        if not target.lower().endswith(".pdf"):
+            target += ".pdf"
+        out = fitz.open()
+        try:
+            toc = []
+            for src, tmp_pdf in ok_jobs:
+                d = fitz.open(tmp_pdf)
+                try:
+                    toc.append([1, os.path.splitext(os.path.basename(src))[0], len(out) + 1])
+                    out.insert_pdf(d)
+                finally:
+                    d.close()
+            if toc:
+                out.set_toc(toc)
+            out.save(target, garbage=3, deflate=True)
+        except Exception as e:
+            QMessageBox.warning(self, "HWP-PDF 변환", f"PDF를 합치는 중 문제가 발생했습니다.\n{e}")
+            return None
+        finally:
+            out.close()
+        return target
+
+    def _open_output_dir(self):
+        if self.output_dir and os.path.isdir(self.output_dir):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.output_dir))
+
+    def reject(self):
+        if self._running():
+            self._worker.cancel()
+            self._worker.wait()
+        super().reject()
+
+    def closeEvent(self, event):
+        if self._running():
+            self._worker.cancel()
+            self._worker.wait()
+        super().closeEvent(event)
+
+
+class ImageExportDialog(QDialog):
+    """페이지를 이미지 파일(PNG/JPEG)로 내보낼 때 쓰는 설정 대화상자.
+    인쇄 대화상자의 '범위' 구성과 같은 패턴을 그대로 따른다."""
+
+    def __init__(self, parent, total_pages: int, current_page_1indexed: int, has_selection: bool):
+        super().__init__(parent)
+        self.setWindowTitle("이미지로 내보내기")
+        self.total_pages = total_pages
+
+        layout = QVBoxLayout(self)
+
+        # ---- 내보낼 범위 ----
+        range_group = QGroupBox("내보낼 범위")
+        range_layout = QVBoxLayout(range_group)
+        self.range_all_radio = QRadioButton("모두")
+        self.range_current_radio = QRadioButton("현재 페이지")
+        self.range_selected_radio = QRadioButton("선택한 페이지")
+        self.range_custom_radio = QRadioButton("페이지 지정")
+        self.range_all_radio.setChecked(True)
+        self.range_selected_radio.setEnabled(has_selection)
+
+        range_layout.addWidget(self.range_all_radio)
+        range_layout.addWidget(self.range_current_radio)
+        range_layout.addWidget(self.range_selected_radio)
+
+        custom_row = QHBoxLayout()
+        custom_row.addWidget(self.range_custom_radio)
+        self.range_from_spin = QSpinBox()
+        self.range_from_spin.setRange(1, total_pages)
+        self.range_from_spin.setValue(1)
+        self.range_to_spin = QSpinBox()
+        self.range_to_spin.setRange(1, total_pages)
+        self.range_to_spin.setValue(total_pages)
+        custom_row.addWidget(self.range_from_spin)
+        custom_row.addWidget(QLabel("~"))
+        custom_row.addWidget(self.range_to_spin)
+        custom_row.addStretch()
+        range_layout.addLayout(custom_row)
+        layout.addWidget(range_group)
+
+        def sync_custom_spin_enabled():
+            enabled = self.range_custom_radio.isChecked()
+            self.range_from_spin.setEnabled(enabled)
+            self.range_to_spin.setEnabled(enabled)
+        for rb in (self.range_all_radio, self.range_current_radio,
+                   self.range_selected_radio, self.range_custom_radio):
+            rb.toggled.connect(sync_custom_spin_enabled)
+        sync_custom_spin_enabled()
+
+        # ---- 파일 형식 ----
+        format_group = QGroupBox("파일 형식")
+        format_layout = QHBoxLayout(format_group)
+        self.format_png_radio = QRadioButton("PNG (화질 우선)")
+        self.format_jpg_radio = QRadioButton("JPEG (용량 우선)")
+        self.format_png_radio.setChecked(True)
+        format_layout.addWidget(self.format_png_radio)
+        format_layout.addWidget(self.format_jpg_radio)
+        layout.addWidget(format_group)
+
+        # ---- 해상도 ----
+        quality_group = QGroupBox("해상도")
+        quality_layout = QHBoxLayout(quality_group)
+        self.dpi_combo = QComboBox()
+        self.dpi_combo.addItem("72 DPI — 저용량", 72)
+        self.dpi_combo.addItem("150 DPI — 일반", 150)
+        self.dpi_combo.addItem("300 DPI — 고용량", 300)
+        self.dpi_combo.setCurrentIndex(2)
+        quality_layout.addWidget(self.dpi_combo)
+        quality_layout.addStretch()
+        layout.addWidget(quality_group)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("확인")
+        buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_page_list(self, current_page_1indexed: int, selected_pages_1indexed):
+        """1부터 시작하는 페이지 번호 리스트로, 실제 내보낼 페이지들을 반환."""
+        if self.range_all_radio.isChecked():
+            return list(range(1, self.total_pages + 1))
+        if self.range_current_radio.isChecked():
+            return [current_page_1indexed]
+        if self.range_selected_radio.isChecked():
+            return sorted(selected_pages_1indexed)
+        lo = min(self.range_from_spin.value(), self.range_to_spin.value())
+        hi = max(self.range_from_spin.value(), self.range_to_spin.value())
+        return list(range(lo, hi + 1))
+
+    def get_format(self) -> str:
+        return "png" if self.format_png_radio.isChecked() else "jpg"
+
+    def get_dpi(self) -> int:
+        return int(self.dpi_combo.currentData())
+
+
+class PDFClickPrinter(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_TITLE)
+        icon_path = resource_path(APP_ICON_FILENAME)
+        if os.path.isfile(icon_path):
+            self.setWindowIcon(QIcon(icon_path))
+        self.doc = None
+        self.current_page = 0
+        self._row_anchor = 0  # 여러 페이지가 나열될 때 줄의 시작 페이지(클릭 선택과 별개로 유지)
+        self._page_regions = []  # 렌더링된 각 페이지의 클릭 판정 영역 [(page_idx, x_start, width), ...]
+        self._pre_wide_mode = "single"  # Wide로 전환하기 직전의 모드 (ESC로 돌아갈 곳)
+        self._pre_wide_geometry = None  # Wide로 전환하기 전의 창 크기/위치
+        self._wide_target_geometry = None  # Wide 모드로 리사이즈할 때 스스로 지정한 목표 지오메트리
+        self._bookmark_saved_width = ThumbnailPanel.preferred_width(2)  # 북마크/페이지 패널을 껐다가 다시 켤 때 복원할 폭
+        self._mode_geometry = {"single": None, "two": None}  # 모드별로 마지막 창 크기/위치 기억
+        self.selected_pages = set()  # Two/Wide에서 클릭으로 선택되기 전까지는 빈 집합 (테두리 없음, Enter 무반응)
+        self._suppress_auto_switch = False  # 문서 로딩 직후 잠깐 자동전환 검사를 쉬게 하는 플래그
+        self._page_clipboard = None  # 복사/잘라내기한 페이지들을 담아두는 임시 fitz 문서
+        self._clipboard_mode = None  # "copy" 또는 "cut" — 상태 표시용
+        self.current_file_path = None  # 현재 열려 있는 PDF의 실제 경로 (저장 시 사용)
+        self._default_save_path = None  # 아직 저장 안 된 새 문서(예: 병합본)가 저장 창에서 제안할 기본 경로
+        self._dirty = False  # 마지막 저장 이후 편집이 있었는지
+        self._undo_stack = []  # 편집 전 문서 스냅샷(bytes)들의 스택
+        self._redo_stack = []
+        self._undo_limit = 30  # 메모리 보호를 위해 되돌리기 기록은 30단계까지만 보관
+        self._undo_bytes_limit = 300 * 1024 * 1024  # 그리고 전체 합이 이 용량을 넘지 않도록 함께 제한
+        self._word_cache = {}  # page_idx -> [(x0,y0,x1,y1,text,block_no,line_no), ...] (PDF pt 좌표, 텍스트 선택용)
+        self._word_cache_limit = 40  # 최근 본 페이지 위주로만 캐시(대용량 문서에서 메모리 무한 증가 방지)
+        self._link_cache = {}  # page_idx -> [((x0,y0,x1,y1), kind, target), ...] (PDF pt 좌표)
+        self._link_regions_px = []  # 지금 화면에 그려진 링크 영역 [(QRectF, kind, target, page_idx), ...]
+
+        # ---- 텍스트 검색 ----
+        self._search_query = ""
+        self._search_page_idx = -1
+        self._search_match_idx = -1
+        self._current_search_match = None  # (page_idx, fitz.Rect) 또는 None
+
+        self.setAcceptDrops(True)  # 창 위로 PDF 파일을 끌어다 놓으면 열리도록
+        self.zoom = MIN_ZOOM
+
+        # 마지막으로 사용한 모드/창 크기/위치 기억 (레지스트리 HKCU\Software\MongPDFEditor 에 저장됨)
+        self.settings = QSettings("MongPDFEditor", "MongPDFEditor")
+
+        # 창/스플리터 크기 조절 중 매 순간 다시 그리면 버벅이므로, 조절이 멈춘 뒤 한 번만 렌더링
+        self._resize_render_timer = QTimer(self)
+        self._resize_render_timer.setSingleShot(True)
+        self._resize_render_timer.timeout.connect(self._on_resize_settle)
+
+        # 마지막으로 쓰던 모드도 함께 복원 (Wide는 모니터 상황에 따라 매번 다시 계산해야 하므로
+        # 시작 모드로는 절대 쓰지 않고, single/two 둘 중 하나로만 복원한다)
+        saved_mode = self.settings.value("view_mode", "single")
+        self.view_mode = saved_mode if saved_mode in ("single", "two") else "single"
+
+        # 모드별로 저장해둔 창 크기/위치가 있으면 함께 복원
+        single_geom = self.settings.value("single_geometry", None, type=QRect)
+        if single_geom is not None and not single_geom.isNull():
+            self._mode_geometry["single"] = QRect(single_geom)
+        two_geom = self.settings.value("two_geometry", None, type=QRect)
+        if two_geom is not None and not two_geom.isNull():
+            self._mode_geometry["two"] = QRect(two_geom)
+
+        target_geom = self._mode_geometry.get(self.view_mode)
+        if target_geom is not None:
+            self.setGeometry(target_geom)
+        else:
+            # 모드별 기억값이 없으면(예전 버전에서 넘어온 경우 등) 예전 방식의 저장값으로 대체
+            saved_geometry = self.settings.value("window_geometry")
+            if saved_geometry is not None:
+                self.restoreGeometry(saved_geometry)
+            else:
+                self.resize(self._default_single_width(), self._default_window_height())
+
+        central = QWidget()
+        main_layout = QVBoxLayout(central)
+        main_layout.setContentsMargins(4, 4, 4, 4)
+        main_layout.setSpacing(4)
+
+        # 상단 바 (얇게: 여백/버튼 크기 축소)
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        top_bar.setSpacing(6)
+
+        compact_btn_style = """
+            QPushButton {
+                padding: 3px 10px;
+                border: 1px solid rgb(200, 200, 200);
+                border-radius: 6px;
+                background-color: white;
+            }
+            QPushButton:hover { background-color: rgb(240, 240, 240); }
+            QPushButton:pressed { background-color: rgb(225, 225, 225); }
+            QPushButton:disabled {
+                color: rgb(180, 180, 180);
+                background-color: rgb(245, 245, 245);
+                border: 1px solid rgb(220, 220, 220);
+            }
+        """
+
+        self.menu_btn = QPushButton("메뉴 ▾")
+        self.menu_btn.setStyleSheet(compact_btn_style)
+        self.menu_btn.clicked.connect(self._show_main_menu)
+        top_bar.addWidget(self.menu_btn)
+
+        self.main_menu = QMenu(self)
+        self.open_action = self.main_menu.addAction("PDF 열기\tCtrl+O", self.open_pdf)
+        self.save_action = self.main_menu.addAction("저장하기\tCtrl+S", self.save_pdf)
+        self.save_as_action = self.main_menu.addAction("다른 이름으로 저장하기\tAlt+V", self.save_pdf_as)
+        self.main_menu.addSeparator()
+        self.undo_action = self.main_menu.addAction("실행취소\tCtrl+Z", self.undo)
+        self.redo_action = self.main_menu.addAction("재실행\tCtrl+Shift+Z", self.redo)
+        self.main_menu.addSeparator()
+        self.print_action = self.main_menu.addAction("인쇄\tCtrl+P", self.open_print_dialog)
+        self.hwp_action = self.main_menu.addAction("HWP-PDF 변환...\tCtrl+H", self.open_hwp_converter_dialog)
+        self.merge_action = self.main_menu.addAction("PDF 병합...\tCtrl+M", self.merge_multiple_pdfs)
+        self.export_image_action = self.main_menu.addAction("이미지로 내보내기...\tCtrl+E", self.open_image_export_dialog)
+        self.main_menu.addSeparator()
+        self.about_action = self.main_menu.addAction("프로그램 정보", self.show_about)
+        self.main_menu.addSeparator()
+        self.close_doc_action = self.main_menu.addAction("문서 닫기\tCtrl+F4", self.close_document)
+        self.quit_action = self.main_menu.addAction("종료\tCtrl+Q", self.close)
+        # 실제 단축키 동작은 (메뉴가 열려있지 않아도 작동하도록) 아래쪽에 QShortcut으로 별도 등록됨
+        # — 여기 텍스트의 '\t단축키'는 메뉴에 보여주기 위한 표시일 뿐, 실제 바인딩이 아니라서
+        #   같은 키를 두 번 등록해 중복 실행되는 문제가 생기지 않는다.
+
+        # Fusion 스타일은 비활성화된 메뉴 항목을 "살짝 어긋난 두 색을 겹쳐서" 도드라져
+        # 보이게 그리는데(엠보싱 느낌), 이게 오히려 글자가 흐릿한 그림자만 남은 것처럼
+        # 어색해 보일 수 있어서 — 그냥 평범한 회색 글씨로 보이도록 이 메뉴에만 스타일을
+        # 따로 입힌다(스타일시트를 지정하면 Qt가 이 위젯에 한해 네이티브 스타일 대신
+        # 이 규칙으로 그린다).
+        self.main_menu.setStyleSheet("""
+            QMenu::item:disabled { color: rgb(150, 150, 150); background: transparent; }
+        """)
+
+        self._sync_menu_actions_enabled()
+
+        self.prev_btn = QPushButton("◀ 이전")
+        self.prev_btn.setStyleSheet(compact_btn_style)
+        self.prev_btn.clicked.connect(self.prev_page)
+        top_bar.addWidget(self.prev_btn)
+
+        self.next_btn = QPushButton("다음 ▶")
+        self.next_btn.setStyleSheet(compact_btn_style)
+        self.next_btn.clicked.connect(self.next_page)
+        top_bar.addWidget(self.next_btn)
+
+        top_bar.addWidget(QLabel("쪽 번호:"))
+        self.page_input = EnterSafeLineEdit()
+        self.page_input.setValidator(QIntValidator(1, 999999, self))
+        self.page_input.setFixedWidth(60)
+        self.page_input.setStyleSheet("""
+            QLineEdit {
+                padding: 3px 6px;
+                border: 1px solid rgb(200, 200, 200);
+                border-radius: 6px;
+                background-color: white;
+            }
+        """)
+        # 이 칸에서 Enter를 누르면 이동만 하고, 인쇄로 이어지지 않도록 이 위젯이 이벤트를 직접 처리
+        self.page_input.returnPressed.connect(self.go_to_page_from_input)
+        top_bar.addWidget(self.page_input)
+
+        self.status_label = QLabel("PDF를 열어주세요")
+        top_bar.addWidget(self.status_label)
+        top_bar.addStretch()
+
+        # ---- 텍스트 검색 (Single/Two/Wide 버튼 바로 왼쪽) ----
+        search_icon = QLabel("\U0001F50D")  # 🔍
+        search_icon.setStyleSheet("font-size: 13px; padding-right: 2px;")
+        top_bar.addWidget(search_icon)
+        self.search_input = EnterSafeLineEdit()
+        self.search_input.setPlaceholderText("검색")
+        self.search_input.setFixedWidth(140)
+        self.search_input.setStyleSheet("""
+            QLineEdit {
+                padding: 3px 6px;
+                border: 1px solid rgb(200, 200, 200);
+                border-radius: 6px;
+                background-color: white;
+            }
+        """)
+        self.search_input.returnPressed.connect(self.find_next_match)
+        top_bar.addWidget(self.search_input)
+        top_bar.addSpacing(10)
+
+        mode_btn_style = """
+            QPushButton {
+                padding: 3px 12px;
+                font-weight: bold;
+                border: 1px solid rgb(200, 200, 200);
+                border-radius: 6px;
+                background-color: white;
+            }
+            QPushButton:hover { background-color: rgb(240, 240, 240); }
+            QPushButton:checked {
+                background-color: #2F5496;
+                color: white;
+                border: 1px solid #2F5496;
+            }
+        """
+        self.single_mode_btn = QPushButton("Single")
+        self.single_mode_btn.setCheckable(True)
+        self.single_mode_btn.setChecked(self.view_mode == "single")
+        self.single_mode_btn.setStyleSheet(mode_btn_style)
+        self.single_mode_btn.setToolTip("Single 모드 (F1)")
+        self.single_mode_btn.clicked.connect(lambda: self.set_view_mode("single"))
+        top_bar.addWidget(self.single_mode_btn)
+
+        self.two_mode_btn = QPushButton("Two")
+        self.two_mode_btn.setCheckable(True)
+        self.two_mode_btn.setChecked(self.view_mode == "two")
+        self.two_mode_btn.setStyleSheet(mode_btn_style)
+        self.two_mode_btn.setToolTip("Two 모드 (F2)")
+        self.two_mode_btn.clicked.connect(lambda: self.set_view_mode("two"))
+        top_bar.addWidget(self.two_mode_btn)
+
+        self.wide_mode_btn = QPushButton("Wide")
+        self.wide_mode_btn.setCheckable(True)
+        self.wide_mode_btn.setStyleSheet(mode_btn_style)
+        self.wide_mode_btn.setToolTip("Wide 모드 (F3)")
+        self.wide_mode_btn.clicked.connect(lambda: self.set_view_mode("wide"))
+        top_bar.addWidget(self.wide_mode_btn)
+
+        self.mode_btn_group = QButtonGroup(self)
+        self.mode_btn_group.setExclusive(True)
+        self.mode_btn_group.addButton(self.single_mode_btn)
+        self.mode_btn_group.addButton(self.two_mode_btn)
+        self.mode_btn_group.addButton(self.wide_mode_btn)
+
+        top_bar_widget = QWidget()
+        top_bar_widget.setLayout(top_bar)
+        top_bar_widget.setMaximumHeight(30)
+        top_bar_widget.setStyleSheet("background-color: rgb(248, 248, 248);")
+        main_layout.addWidget(top_bar_widget)
+
+        # 왼쪽: 북마크(목차) 목록 / 오른쪽: 페이지 뷰
+        self.splitter = QSplitter(Qt.Horizontal)
+        self.splitter.splitterMoved.connect(self.on_splitter_moved)
+
+        self.bookmark_tree = BookmarkTree()
+        self.bookmark_tree.setHeaderHidden(True)
+        self.bookmark_tree.itemClicked.connect(self.jump_to_bookmark)
+
+        self.thumbnail_panel = ThumbnailPanel(self)
+
+        # 왼쪽 패널: 상단 [북마크]/[페이지] 스위치 버튼 + 그 아래 스택(북마크 목록 또는 페이지 썸네일)
+        self.side_panel = QWidget()
+        side_layout = QVBoxLayout(self.side_panel)
+        side_layout.setContentsMargins(0, 0, 0, 0)
+        side_layout.setSpacing(0)
+
+        switch_row = QHBoxLayout()
+        switch_row.setContentsMargins(6, 6, 6, 4)
+        switch_row.setSpacing(4)
+        switch_btn_style = """
+            QPushButton {
+                padding: 4px 0px;
+                font-weight: bold;
+                border: 1px solid rgb(200, 200, 200);
+                border-radius: 6px;
+                background-color: white;
+            }
+            QPushButton:hover { background-color: rgb(240, 240, 240); }
+            QPushButton:checked {
+                background-color: #2F5496;
+                color: white;
+                border: 1px solid #2F5496;
+            }
+        """
+        self.bookmark_switch_btn = QPushButton("북마크")
+        self.bookmark_switch_btn.setCheckable(True)
+        self.bookmark_switch_btn.setChecked(True)
+        self.bookmark_switch_btn.setStyleSheet(switch_btn_style)
+        self.bookmark_switch_btn.clicked.connect(lambda: self.set_side_panel_view("bookmark"))
+        switch_row.addWidget(self.bookmark_switch_btn)
+
+        self.page_switch_btn = QPushButton("페이지")
+        self.page_switch_btn.setCheckable(True)
+        self.page_switch_btn.setStyleSheet(switch_btn_style)
+        self.page_switch_btn.clicked.connect(lambda: self.set_side_panel_view("page"))
+        switch_row.addWidget(self.page_switch_btn)
+
+        self.side_switch_btn_group = QButtonGroup(self)
+        self.side_switch_btn_group.setExclusive(True)
+        self.side_switch_btn_group.addButton(self.bookmark_switch_btn)
+        self.side_switch_btn_group.addButton(self.page_switch_btn)
+
+        side_layout.addLayout(switch_row)
+
+        self.side_stack = QStackedWidget()
+        self.side_stack.addWidget(self.bookmark_tree)
+        self.side_stack.addWidget(self.thumbnail_panel)
+        side_layout.addWidget(self.side_stack, stretch=1)
+
+        self.side_panel.hide()
+        self.splitter.addWidget(self.side_panel)
+
+        self.page_area = PageScrollArea(self.on_wheel_zoom, self.on_wheel_page, on_page_click=self.on_page_click)
+
+        # 오른쪽: 페이지 뷰 + 문서 전체 진행 표시줄(항상 보임, 드래그하면 해당 쪽으로 이동)
+        self.page_container = QWidget()
+        page_container_layout = QHBoxLayout(self.page_container)
+        page_container_layout.setContentsMargins(0, 0, 0, 0)
+        page_container_layout.setSpacing(0)
+        page_container_layout.addWidget(self.page_area, stretch=1)
+
+        # 북마크 패널 on/off 화살표 — page_container 왼쪽 가장자리에 떠 있는 작은 버튼
+        # (레이아웃에 넣지 않고 자유롭게 위치시켜서, 페이지 영역을 살짝 침범해도 무방하게 둔다)
+        self.bookmark_toggle_btn = QPushButton("‹", self.page_container)
+        self.bookmark_toggle_btn.setFixedSize(14, 44)
+        self.bookmark_toggle_btn.setCursor(Qt.PointingHandCursor)
+        self.bookmark_toggle_btn.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(0, 0, 0, 90);
+                color: white;
+                border: none;
+                border-top-right-radius: 6px;
+                border-bottom-right-radius: 6px;
+                font-weight: bold;
+            }
+            QPushButton:hover { background-color: rgba(0, 0, 0, 150); }
+        """)
+        self.bookmark_toggle_btn.clicked.connect(self.toggle_bookmark_panel)
+        self.bookmark_toggle_btn.hide()  # 문서를 열기 전까지는 숨김
+
+        # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
+        self.wide_hint_label = QLabel("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
+        self.wide_hint_label.setAlignment(Qt.AlignCenter)
+        self.wide_hint_label.setStyleSheet("""
+            QLabel {
+                background-color: rgba(0, 0, 0, 160);
+                color: white;
+                padding: 8px 18px;
+                border-radius: 14px;
+                font-weight: bold;
+            }
+        """)
+        self.wide_hint_label.adjustSize()
+        self.wide_hint_label.hide()
+        self._wide_hint_timer = QTimer(self)
+        self._wide_hint_timer.setSingleShot(True)
+        self._wide_hint_timer.timeout.connect(self.wide_hint_label.hide)
+
+        self.page_progress_bar = QScrollBar(Qt.Vertical)
+        self.page_progress_bar.setFixedWidth(10)
+        self.page_progress_bar.setStyleSheet("""
+            QScrollBar:vertical {
+                background: #45494e;
+                width: 10px;
+                margin: 0px;
+            }
+            QScrollBar::handle:vertical {
+                background: rgba(255, 255, 255, 130);
+                border-radius: 4px;
+                min-height: 20px;
+            }
+            QScrollBar::handle:vertical:hover {
+                background: rgba(255, 255, 255, 190);
+            }
+            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
+                height: 0px;
+                border: none;
+            }
+            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+                background: transparent;
+            }
+        """)
+        self.page_progress_bar.setRange(0, 0)
+        self.page_progress_bar.setEnabled(False)
+        self.page_progress_bar.valueChanged.connect(self.on_progress_bar_changed)
+        page_container_layout.addWidget(self.page_progress_bar)
+
+        self.splitter.addWidget(self.page_container)
+
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setSizes([0, 1000])
+        main_layout.addWidget(self.splitter, stretch=1)
+
+        # 북마크 패널을 드래그로 넓힐 때, PDF 뷰 폭은 고정하고 대신 창 전체를 넓히기 위한 상태값
+        self._adjusting_splitter = False
+        self._fixed_page_width = self.splitter.sizes()[1]
+
+        self.setCentralWidget(central)
+        # 이 레이아웃(툴바 버튼들, 렌더된 페이지 이미지 등)이 자기 내용물 크기를 근거로
+        # 창의 '숨은 최소 크기'를 자동으로 강제하지 않도록 영구적으로 풀어둔다.
+        # 창 크기는 항상 이 프로그램이 모드별 규칙(Single은 사용자가 정한 대로, Two는
+        # Single의 2배 후 기억, Wide는 모니터 전체)으로 직접 관리하고, 문서 내용은 그
+        # 크기 안에 맞춰 줄어들 뿐이어야 하는데 — Qt가 매 레이아웃 계산마다 툴바나 방금
+        # 그려진 페이지 이미지의 자연스러운 크기를 창의 최소 크기로 재적용해버리면,
+        # 우리가 의도적으로 창을 더 작게(또는 이전 크기로) 되돌리려는 요청이 조용히
+        # 무시되는 문제가 있었다(Single↔Two 전환 시 폭이 예상대로 안 바뀌던 원인).
+        main_layout.setSizeConstraint(QLayout.SetNoConstraint)
+        # (0,0)을 주면 Qt가 "명시적 설정 없음 → 레이아웃 기준으로 자동 계산"으로 도로
+        # 취급해버려서, 다음 레이아웃 계산(예: 페이지 다시 그리기) 때마다 툴바나 방금
+        # 그려진 이미지 크기를 기준으로 창의 숨은 최소 크기가 되살아나는 문제가 있었다.
+        # 사실상 0이나 다름없는 아주 작은 값(1,1)을 명시적으로 줘야 이 자동 재계산이
+        # 다시는 안 일어나고, 창 크기는 항상 이 프로그램이 직접 관리하는 대로 유지된다.
+        self.setMinimumSize(1, 1)
+        self.set_nav_enabled(False)
+
+        # Ctrl+O로도 파일을 열 수 있음
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self.open_pdf)
+        QShortcut(QKeySequence("Ctrl+P"), self, activated=self.open_print_dialog)
+        QShortcut(QKeySequence("Ctrl+M"), self, activated=self.merge_multiple_pdfs)
+        QShortcut(QKeySequence("Ctrl+H"), self, activated=self.open_hwp_converter_dialog)
+        QShortcut(QKeySequence("Ctrl+E"), self, activated=self.open_image_export_dialog)
+
+        # 페이지 편집: 선택된 페이지 복사/잘라내기, 선택된 페이지 뒤에 붙여넣기
+        QShortcut(QKeySequence("Ctrl+C"), self, activated=self.handle_ctrl_c)
+        QShortcut(QKeySequence("Ctrl+X"), self, activated=self.cut_selected_pages)
+        QShortcut(QKeySequence("Ctrl+V"), self, activated=self.paste_pages)
+        QShortcut(QKeySequence("Ctrl+Z"), self, activated=self.undo)
+        QShortcut(QKeySequence("Ctrl+Shift+Z"), self, activated=self.redo)
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self.save_pdf)
+        QShortcut(QKeySequence(Qt.Key_Delete), self, activated=self.delete_selected_pages)
+        QShortcut(QKeySequence("Alt+V"), self, activated=self.save_pdf_as)
+        QShortcut(QKeySequence("Ctrl+F4"), self, activated=self.close_document)
+        QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
+        # (Alt+F4도 Windows가 창 레벨에서 기본으로 처리해주는 표준 단축키라 여전히 동작함)
+
+        QShortcut(QKeySequence("F1"), self, activated=lambda: self.set_view_mode("single"))
+        QShortcut(QKeySequence("F2"), self, activated=lambda: self.set_view_mode("two"))
+        QShortcut(QKeySequence("F3"), self, activated=lambda: self.set_view_mode("wide"))
+
+        # "연결 프로그램"으로 실행되어 PDF 경로가 인자로 넘어온 경우 자동으로 열기.
+        # 창이 실제로 화면에 표시되어 레이아웃이 확정된 뒤에 로드해야
+        # 뷰 영역 크기를 정확히 계산해서 처음부터 페이지 맞춤으로 표시된다.
+        if len(sys.argv) > 1:
+            path = sys.argv[1]
+            QTimer.singleShot(0, lambda: self.load_pdf(path))
+
+    # ---------- 북마크 패널 폭 조절 시 창 전체 폭을 같이 조절 ----------
+    def on_splitter_moved(self, pos, index):
+        if self._adjusting_splitter:
+            return
+        sizes = self.splitter.sizes()
+        bookmark_width, page_width = sizes[0], sizes[1]
+        delta = page_width - self._fixed_page_width
+        if delta == 0:
+            return
+        self._adjusting_splitter = True
+        self.resize(self.width() - delta, self.height())
+        self.splitter.setSizes([bookmark_width, self._fixed_page_width])
+        self._adjusting_splitter = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if not self._adjusting_splitter and self.splitter.sizes()[1] > 0:
+            # 사용자가 창 자체를 직접 리사이즈한 경우엔 PDF 뷰 폭 기준값을 갱신
+            self._fixed_page_width = self.splitter.sizes()[1]
+        self._position_bookmark_toggle()
+        if self.doc:
+            # 크기 조절이 계속되는 동안은 다시 그리지 않고, 120ms간 조용하면 그때 한 번만 그림
+            self._resize_render_timer.start(120)
+
+    def _on_resize_settle(self):
+        # 사용자가 가장자리를 드래그해서 창 크기를 바꾼 뒤 멈췄을 때 호출됨.
+        if not self._suppress_auto_switch:
+            if self.view_mode == "single" and self._maybe_auto_switch_to_two():
+                return  # 모드 전환 시 자체적으로 렌더링을 예약하므로 중복 렌더링 방지
+            if self.view_mode == "two" and self._maybe_auto_switch_to_single():
+                return
+        self.render_current_page()
+
+    def _two_mode_width_threshold(self):
+        """Two 모드가 페이지를 그릴 때와 같은 기준(세로 맞춤 배율)으로,
+        페이지 2장 + 간격이 필요로 하는 폭과 현재 쓸 수 있는 폭을 계산해 반환.
+        문서가 없거나 페이지 크기가 이상하면 None."""
+        if not self.doc:
+            return None
+        page = self.doc[self.current_page]
+        pw_pt, ph_pt = page.rect.width, page.rect.height
+        if pw_pt <= 0 or ph_pt <= 0:
+            return None
+
+        vw = self.page_area.viewport().width()
+        vh = self.page_area.viewport().height()
+        margin, gap = 9, 10
+        avail_h = max(vh - margin * 2, 10)
+        avail_w = max(vw - margin * 2, 10)
+
+        scale = avail_h / ph_pt
+        needed_width_for_two = 2 * pw_pt * scale + gap
+        return needed_width_for_two, avail_w
+
+    def _maybe_auto_switch_to_two(self) -> bool:
+        result = self._two_mode_width_threshold()
+        if result is None:
+            return False
+        needed_width_for_two, avail_w = result
+        if needed_width_for_two <= avail_w:
+            # 자동전환이므로 창 크기는 사용자가 이미 늘려놓은 그대로 두고 모드만 바꾼다.
+            # 이 순간의 창 크기를 Single의 기억값으로 남기지도 않는다 — 안 그러면 나중에
+            # Single로 돌아갔을 때 그 값이 복원되면서 다시 곧바로 Two로 재전환되는
+            # 악순환이 생긴다.
+            self.set_view_mode("two", save_old_geometry=False, adjust_geometry=False)
+            return True
+        return False
+
+    def _maybe_auto_switch_to_single(self) -> bool:
+        result = self._two_mode_width_threshold()
+        if result is None:
+            return False
+        needed_width_for_two, avail_w = result
+        # 히스테리시스: 넓힐 때 기준의 85% 밑으로 확실히 좁아져야 되돌아간다.
+        # 그래야 경계 부근에서 창을 미세 조정할 때 Single↔Two가 반복 전환(깜빡임)되지 않는다.
+        if avail_w < needed_width_for_two * 0.85:
+            self.set_view_mode("single", save_old_geometry=False, adjust_geometry=False)
+            return True
+        return False
+
+    def _position_bookmark_toggle(self):
+        btn = self.bookmark_toggle_btn
+        y = max(0, (self.page_container.height() - btn.height()) // 2)
+        btn.move(0, y)
+        btn.raise_()
+        self._position_wide_hint()
+
+    def _position_wide_hint(self):
+        label = self.wide_hint_label
+        seams = self._get_monitor_seams_in_viewport() if self.view_mode == "wide" else []
+        if seams:
+            # 실제 모니터 경계를 알 수 있으면, 1번 모니터의 정중앙에 배치
+            x = max(0, seams[0] // 2 - label.width() // 2)
+        else:
+            # 모니터 정보를 못 구하면 전체 폭의 1/4 지점(모니터 2대가 같은 폭이라는 가정)
+            x = max(0, self.page_container.width() // 4 - label.width() // 2)
+        label.move(x, 16)
+        label.raise_()
+
+    def _show_wide_hint(self):
+        self._position_wide_hint()
+        self.wide_hint_label.show()
+        self.wide_hint_label.raise_()
+        self._wide_hint_timer.start(4000)  # 4초 뒤 자동으로 사라짐
+
+    # ---------- 줌 ----------
+    def on_wheel_zoom(self, direction: int):
+        if not self.doc:
+            return
+        if direction > 0:
+            self.zoom = min(MAX_ZOOM, self.zoom * ZOOM_STEP)
+        else:
+            self.zoom = max(MIN_ZOOM, self.zoom / ZOOM_STEP)
+        self.render_current_page()
+
+    def on_wheel_page(self, direction: int):
+        # 페이지 맞춤 상태에서 휠을 굴렸을 때: 위로 굴리면 이전, 아래로 굴리면 다음.
+        step = self._page_step()
+        if direction > 0:
+            self.jump_by(-step)
+        else:
+            self.jump_by(step)
+
+    def jump_by(self, delta: int):
+        if not self.doc:
+            return
+        self._navigate_to(self.current_page + delta)
+
+    # ---------- 모드별 기본(최초) 창 크기 계산 ----------
+    # 예전엔 Two 모드의 기본 폭을 "Single 모드 지금 폭의 2배"처럼 상대적으로 계산했는데,
+    # 이러면 Single 자체가 (툴바 등 레이아웃 사정으로) 원하는 크기로 못 줄어드는 문제가
+    # 생겼을 때 그 오차가 Two에도 그대로 곱절로 번지는 등 불안정했다. 대신 "A4(또는 지금
+    # 열려있는 문서) 1쪽/2쪽이 실제 크기(1pt=1px) 그대로 다 보이는 폭"이라는, 문서 자체의
+    # 물리적 크기에서 직접 계산되는 절대적인 기준으로 바꿔서 안정성을 높인다.
+    DEFAULT_SIZE_SAFETY_MARGIN = 40  # 스크롤바/창 테두리 등을 감안한 아주 약간의 여백
+    DEFAULT_SIZE_CHROME_HEIGHT = 160  # 상단 툴바 + 하단 상태바 등이 차지하는 세로 여유분 추정치
+
+    def _reference_page_size_pt(self):
+        """기본 창 크기 계산의 기준이 되는 '표준 문서 1쪽' 크기(pt) — 항상 A4로 고정한다.
+        지금 열려 있는 문서의 실제 크기를 쓰지 않는 이유: 그러면 A4보다 훨씬 큰 문서를
+        열었을 때 기본 창 크기 자체가 화면 밖으로 튀어나갈 정도로 커져버린다. 큰 문서는
+        (이 고정된) 기본 창 크기 안에 맞춰 페이지 쪽을 줄여서 보여주면 된다 — 렌더링
+        단계의 기존 축소 로직이 이미 그 역할을 담당하고 있다."""
+        return 595.0, 842.0  # A4 (pt)
+
+    def _default_single_width(self) -> int:
+        """Single 모드 기본 폭 = 페이지뷰 폭(지금 접혀 있어도, 나중에 펼칠 걸 감안해서 미리
+        반영) + 문서 1쪽이 실제 크기 그대로 다 보이는 폭 + 아주 약간의 여백."""
+        pw_pt, _ = self._reference_page_size_pt()
+        return int(ThumbnailPanel.preferred_width(2) + pw_pt + self.DEFAULT_SIZE_SAFETY_MARGIN)
+
+    def _default_two_width(self) -> int:
+        """Two 모드 기본 폭 = 페이지뷰 폭 + 문서 2쪽이 실제 크기 그대로 다 보이는 폭
+        (두 쪽 사이 간격 포함) + 아주 약간의 여백."""
+        pw_pt, _ = self._reference_page_size_pt()
+        return int(ThumbnailPanel.preferred_width(2) + pw_pt * 2 + 10 + self.DEFAULT_SIZE_SAFETY_MARGIN)
+
+    def _default_window_height(self) -> int:
+        """기본 창 높이 = 문서 1쪽이 실제 크기 그대로 다 보이는 높이 + 툴바/상태바 등 여유."""
+        _, ph_pt = self._reference_page_size_pt()
+        return int(ph_pt + self.DEFAULT_SIZE_CHROME_HEIGHT)
+
+    def _two_mode_spread_start(self, idx: int) -> int:
+        """Two 모드에서 idx가 속한 스프레드의 시작 페이지(0-index)를 계산.
+        1쪽(idx=0)은 혼자 오른쪽에, 이후 (2,3),(4,5)... 짝수-홀수 순으로 묶여
+        홀수 쪽(1-index)이 항상 오른쪽에 오도록 한다."""
+        if idx <= 0:
+            return 0
+        return 1 + ((idx - 1) // 2) * 2
+
+    def _wide_segments(self):
+        """Wide 모드 뷰포트를 모니터 경계 기준으로 나눈 (시작x, 폭) 목록.
+        모니터가 하나뿐이거나 경계 정보가 없으면 뷰포트 전체가 구간 하나가 된다.
+        사이드 패널(북마크/페이지뷰)이 펼쳐져 있으면 그만큼 첫 구간의 폭만 줄어들고,
+        나머지 구간(다른 모니터들)은 영향을 받지 않는다 — 실제 뷰포트 자체가 이미
+        사이드 패널만큼 줄어든 상태에서 시작하기 때문."""
+        viewport_size = self.page_area.viewport().size()
+        vw = viewport_size.width()
+        margin = 9
+        if vw <= 0:
+            return [(margin, 10)]
+        seams = sorted(s for s in self._get_monitor_seams_in_viewport() if margin < s < vw - margin)
+        starts = [margin] + seams
+        ends = seams + [vw - margin]
+        return [(s, max(e - s, 1)) for s, e in zip(starts, ends)]
+
+    def _wide_page_scale(self) -> float:
+        """Wide 모드에서 쓸 '고정' 페이지 배율.
+        여러 모니터에 걸쳐 있을 때, 사이드 패널이 펼쳐져 있으면 그 모니터(첫 구간)만
+        폭이 줄어들고 나머지 모니터는 온전한 폭 그대로다. 그래서 '가장 넓은 구간'을
+        사이드바에 안 잘린 진짜 모니터 폭으로 보고, 그 폭에 정확히 3장이 들어가도록
+        배율을 고정한다 — 이래야 사이드 패널을 펼쳐도 다른 모니터들은 계속 3장 그대로
+        유지되고, 사이드바가 파고든 모니터만 자연스럽게 장수가 줄어든다.
+        (3장이 세로 공간을 넘칠 정도로 큰 페이지라면, 세로에 맞춰 한 번 더 줄어든다.)"""
+        if not self.doc or len(self.doc) == 0:
+            return 1.0
+        ref = self.doc[0]  # 대부분 문서는 페이지 크기가 균일하므로 1쪽을 기준으로 삼는다
+        pw_pt, ph_pt = ref.rect.width, ref.rect.height
+        if pw_pt <= 0 or ph_pt <= 0:
+            return 1.0
+
+        viewport_size = self.page_area.viewport().size()
+        vh = viewport_size.height()
+        if vh <= 0:
+            return 1.0
+
+        margin, gap = 9, 10
+        avail_h = max(vh - margin * 2, 10)
+        max_scale_by_height = avail_h / ph_pt
+
+        segments = self._wide_segments()
+        reference_w = max(width for _, width in segments)
+
+        TARGET_PAGES_PER_MONITOR = 3
+        total_gap = gap * (TARGET_PAGES_PER_MONITOR - 1)
+        rounding_slack = TARGET_PAGES_PER_MONITOR * 2
+        scale_for_target = (
+            (reference_w - total_gap - rounding_slack) / (TARGET_PAGES_PER_MONITOR * pw_pt)
+        )
+        return max(min(scale_for_target, max_scale_by_height), 0.01)
+
+    def _wide_seg_page_count(self, width: float, page_disp_w: float, gap: int) -> int:
+        """구간 폭 안에 고정 크기 페이지가 몇 장 들어가는지 계산.
+        이름만 다를 뿐 물리적으로 같은 크기인 모니터들도, 창 테두리·사이드바 여백이
+        경계(seam)를 기준으로 정확히 대칭 배분되지 않아 실제로는 몇 픽셀(보통 10~20px
+        이내) 차이가 나곤 한다. 이 정도 오차로 페이지가 한 장씩 덜 들어간 것처럼 계산되는
+        걸 막기 위해, 아주 약간의 반올림 여유(tolerance)를 두고 나눗셈한다."""
+        rounding_tolerance = 20
+        return max(0, int((width + gap + rounding_tolerance) // (page_disp_w + gap)))
+
+    def _wide_pages_per_row(self) -> int:
+        """Wide 모드에서 한 줄에 보여줄 '고정' 총 장수. 창 크기가 같은 한 항상 같은 값을
+        내놓아서, 문서 끝까지 갔다가 되돌아와도 묶음 경계가 절대 흔들리지 않게 한다.
+
+        _wide_page_scale()으로 정한 고정 배율을 그대로 쓰고, 모니터 구간마다 독립적으로
+        몇 장이 들어가는지 센 뒤 합산한다(한 구간에 남는 공간이 있어도 다른 구간으로
+        넘기지 않음 — 모니터마다 자기 몫만큼만 채워지게 하기 위함)."""
+        if not self.doc or len(self.doc) == 0:
+            return 1
+        ref = self.doc[0]
+        pw_pt = ref.rect.width
+        if pw_pt <= 0:
+            return 1
+        gap = 10
+        scale = self._wide_page_scale()
+        page_disp_w = pw_pt * scale
+        total = sum(self._wide_seg_page_count(width, page_disp_w, gap) for _, width in self._wide_segments())
+        return max(1, min(total, len(self.doc)))
+
+    def _wide_group_start(self, idx: int) -> int:
+        """Wide 모드에서 idx가 속한 '고정 묶음'의 시작 페이지(0-index).
+        1쪽부터 _wide_pages_per_row()장씩(예: 1~6, 7~12, 13~18 ...) 항상 같은 경계로 묶여서,
+        뒤로 갔다가 다시 돌아와도(또는 아무 페이지로 바로 점프해도) 매번 똑같은 묶음이 나온다."""
+        n = self._wide_pages_per_row()
+        return (max(0, idx) // n) * n
+
+    def _sync_document_view_to(self, target: int):
+        """문서 뷰가 target 페이지를 보여주도록 스프레드/묶음 시작 위치(_row_anchor)만 맞춘다.
+        _navigate_to와 달리 selected_pages는 그대로 둔다 — 페이지 썸네일에서 선택해둔 페이지들은
+        (복사/잘라내기/삭제 대상이므로) 문서 뷰를 이동한다고 해서 사라지면 안 되기 때문."""
+        if not self.doc:
+            return
+        target = max(0, min(target, len(self.doc) - 1))
+        if self.view_mode == "two":
+            self._row_anchor = self._two_mode_spread_start(target)
+        elif self.view_mode == "wide":
+            self._row_anchor = self._wide_group_start(target)
+        else:
+            self._row_anchor = target
+        self.current_page = target
+        self.zoom = MIN_ZOOM
+        self.render_current_page()
+
+    def _navigate_to(self, target: int):
+        if not self.doc:
+            return
+        target = max(0, min(target, len(self.doc) - 1))
+        if self.view_mode == "two":
+            self._row_anchor = self._two_mode_spread_start(target)
+            self.current_page = target  # 스프레드는 시작 기준으로, 선택은 실제 요청한 페이지로
+        elif self.view_mode == "wide":
+            self._row_anchor = self._wide_group_start(target)
+            self.current_page = target  # 묶음은 고정 경계 기준으로, 선택은 실제 요청한 페이지로
+        else:
+            self.current_page = target
+            self._row_anchor = target
+        # Two/Wide에서는 페이지 이동(넘기기/북마크/쪽번호 등) 때마다 선택 상태를 다시 비운다 —
+        # 클릭으로 다시 선택하기 전까지는 테두리도 없고 Enter도 반응하지 않는다.
+        if self.view_mode in ("two", "wide"):
+            self.selected_pages = set()
+        self.zoom = MIN_ZOOM
+        self.render_current_page()
+
+    def set_view_mode(self, mode: str, save_old_geometry: bool = True, adjust_geometry: bool = True):
+        if mode == self.view_mode:
+            return
+        old_mode = self.view_mode
+
+        if mode == "wide" and self.splitter.sizes()[0] > 0:
+            # Wide 모드는 화면을 최대한 넓게 쓰는 게 목적이라, 사이드 패널(북마크/페이지뷰)을
+            # 접은 상태로 시작하는 걸 기본값으로 한다. (한 번 들어간 뒤에 사용자가 직접
+            # 펼치는 것까지 막지는 않음 — 여기서는 '진입 시점'의 기본값만 정한다.)
+            self.toggle_bookmark_panel()
+
+        if adjust_geometry:
+            # 모드 전환으로 인한 창 크기 변경(예: Single로 복원된 폭이 공교롭게 Two 자동전환
+            # 기준을 넘는 경우) 자체가 또 다른 자동전환을 유발하지 않도록 잠깐 억제해둔다.
+            self._suppress_auto_switch = True
+            QTimer.singleShot(250, lambda: setattr(self, "_suppress_auto_switch", False))
+
+        # Single/Two를 떠날 때는 그 시점의 창 크기/위치를 그 모드의 '기억값'으로 저장해둔다
+        # (사용자가 그 모드에서 직접 리사이즈했다면, 그 마지막 값이 저장됨).
+        # geometry() 대신 normalGeometry()를 써서, 창이 최대화된 상태였더라도
+        # '최대화 이전의 정상 크기'가 저장되도록 한다 (안 그러면 최대화 크기가 오염되어 저장됨).
+        if save_old_geometry and old_mode in ("single", "two"):
+            self._mode_geometry[old_mode] = QRect(self.normalGeometry())
+
+        if mode == "wide":
+            # Wide로 전환하기 직전 모드/창 크기를 기억해뒀다가, 나중에 돌아올 때 복원 (ESC 포함)
+            self._pre_wide_mode = old_mode
+            self._pre_wide_geometry = self.saveGeometry()
+            self.view_mode = mode
+            self._resize_to_span_monitors()
+        elif not adjust_geometry:
+            # 자동전환(사용자가 가장자리를 드래그해서 이미 원하는 크기로 만든 상태) —
+            # 창 크기는 전혀 건드리지 않고 모드만 바꾼다. 대신 이 크기를 그 모드의
+            # 새 기억값으로 남겨서, 다음에 그 모드로 다시 올 때 이 크기가 재사용되게 한다.
+            self.view_mode = mode
+            self._mode_geometry[mode] = QRect(self.normalGeometry())
+        else:
+            self.view_mode = mode
+            if old_mode == "wide" and mode == self._pre_wide_mode and self._pre_wide_geometry is not None:
+                # Wide 진입 직전과 '같은' 모드로 돌아가는 경우에만 그 상태를 그대로 복원
+                self.restoreGeometry(self._pre_wide_geometry)
+                self._pre_wide_geometry = None
+                self._mode_geometry[mode] = QRect(self.normalGeometry())
+            else:
+                if old_mode == "wide":
+                    # Wide에서 왔지만 진입 직전과 다른 모드로 바로 전환한 경우:
+                    # 저장해둔 pre-wide 상태는 이제 의미가 없으니 정리
+                    self._pre_wide_geometry = None
+                if mode == "two":
+                    # Two 모드는 위치(x,y)와 높이는 항상 Single 모드의 최신 값을 그대로
+                    # 따라가지만, 폭만큼은 Two 고유의 값을 따로 기억해서 쓴다.
+                    # 이번 실행에서 Two를 한 번도 안 썼으면(=기억값이 없으면), A4 문서
+                    # 2쪽이 실제 크기로 다 보이는 폭으로 넓히는 게 이 프로그램의 기본
+                    # 동작이고, 그 값을 이후 계속 재사용하도록 기억해둔다. (한 번 정해지면
+                    # 창 크기는 그대로 두고, 문서가 그보다 크면 창을 더 키우는 대신 페이지
+                    # 쪽을 줄여서 맞춘다 — 표준(A4)보다 큰 문서에 대한 예외 규정.)
+                    #
+                    # 기억된 Two 폭이 이 기본 폭(A4 2쪽 기준 최소치)보다도 좁다면 낡은
+                    # 값으로 보고 버리고 다시 계산한다 — 예전에 더 작은 화면에서 억지로
+                    # 좁게 맞춰졌던 값이 계속 남아있는 것을 방지.
+                    single_ref = self._mode_geometry.get("single") or QRect(self.normalGeometry())
+                    remembered_two = self._mode_geometry.get("two")
+                    if remembered_two is not None and remembered_two.width() >= self._default_two_width():
+                        rect = QRect(remembered_two)
+                        rect.moveTopLeft(single_ref.topLeft())
+                        rect.setHeight(single_ref.height())
+                        self._restore_mode_geometry(rect)
+                    else:
+                        self._apply_default_two_geometry()
+                elif self._mode_geometry.get(mode) is not None:
+                    self._restore_mode_geometry(self._mode_geometry[mode])
+
+        # 버튼 체크 상태를 실제 모드와 맞춤 (ESC 등 버튼 클릭이 아닌 경로로 전환된 경우 대비)
+        {"single": self.single_mode_btn, "two": self.two_mode_btn, "wide": self.wide_mode_btn}[mode].setChecked(True)
+
+        # 모드가 바뀌면 이전 선택은 의미가 없어지므로 초기화 (Two/Wide는 다시 클릭해야 선택됨)
+        self.selected_pages = set()
+
+        self._row_anchor = self.current_page
+        self.zoom = MIN_ZOOM
+        if self.doc:
+            # 특히 Wide 전환 시 창을 두 모니터에 걸치도록 리사이즈하는데, 그 처리가 완전히
+            # 끝나기 전에 바로 그리면 아직 옛 크기 기준이라 모니터2쪽이 비어 보일 수 있다.
+            # 다음 이벤트 루프로 미뤄서 리사이즈가 확정된 뒤에 그리도록 하고,
+            # Wide는 창 관리자 협상이 더 걸릴 수 있어 안전하게 한 번 더 재확인한다.
+            QTimer.singleShot(0, self.render_current_page)
+            if mode == "wide":
+                QTimer.singleShot(120, self.render_current_page)
+
+        if mode == "wide":
+            # 창 컨트롤(타이틀바)이 사라져 당황할 수 있으므로, 돌아가는 방법을 잠깐 안내
+            QTimer.singleShot(150, self._show_wide_hint)
+
+    def _restore_mode_geometry(self, rect: QRect):
+        """모드별로 기억해둔 크기/위치를 적용한다. 창이 최대화된 상태면 먼저 그 상태를
+        해제하고 나서 적용해야 창 관리자가 요청을 무시하거나 어정쩡하게 처리하지 않는다.
+
+        그리고 Qt가 레이아웃을 기준으로 자동 계산해두는 '창의 최소 크기'도 명시적으로
+        풀어준다 — 방금 전 모드에서 넓은 페이지 이미지를 그려뒀다면(예: Two 모드에서
+        2쪽을 나란히 그린 경우), 그 이미지 크기가 창의 숨은 최소 폭으로 남아서, 그보다
+        작은 크기로 줄이려는 setGeometry() 요청이 소리 없이 무시되는 문제가 있었다
+        (Single↔Two를 오갈 때 폭이 안 줄어들거나 안 넓어지는 것처럼 보이던 원인)."""
+        if self.windowState() & Qt.WindowMaximized:
+            self.setWindowState(self.windowState() & ~Qt.WindowMaximized)
+        self.setMinimumSize(1, 1)
+        self.setGeometry(rect)
+
+    def _apply_default_two_geometry(self):
+        """Two 모드를 이번 실행에서 처음 쓸 때: A4 문서 2쪽이 실제 크기(1pt=1px) 그대로
+        다 보이는 폭으로 창을 넓힌다(페이지뷰 폭 + 여백 포함, _default_two_width() 참고).
+
+        Single 모드의 '지금 폭'에 비례해서 계산하지 않는 이유: Single 자체가 툴바 등
+        레이아웃 사정으로 원하는 크기로 못 줄어드는 경우가 있었는데, 그럴 때 Single을
+        기준으로 곱절로 계산하면 그 오차까지 같이 커져서 두 모드 다 불안정해지는
+        문제가 있었다. 대신 문서 자체의 물리적 크기(A4)에서 곧장 계산하는 절대적인
+        기준을 쓰면 Single의 현재 상태와 완전히 무관해져서 항상 안정적이다.
+        A4보다 큰 문서는 이 고정된 창 크기 안에서 페이지 쪽을 줄여서 보여주면 된다
+        (렌더링 단계의 기존 축소 로직이 담당) — 표준(A4)보다 큰 문서에 대한 예외 규정.
+        한 번 정해진 폭은 _mode_geometry['two']에 저장되어 이후 계속 재사용된다."""
+        base = self._mode_geometry.get("single") or QRect(self.normalGeometry())
+        new_width = self._default_two_width()
+
+        # 어느 모니터를 기준으로 확장할지는 "지금 위젯이 붙어있다고 스스로 아는 화면"
+        # (self.screen())이 아니라, 방금 저장해둔 Single 모드의 실제 좌표(base)가 물리적으로
+        # 어느 모니터 위에 있는지를 직접 물어봐서 정한다. self.screen()은 그 시점의 내부
+        # 캐시된 연결 상태에 의존하는데, 이게 갱신되기 전이면 엉뚱하게 주 모니터로
+        # 떨어지면서 "모니터2에 있던 창이 Two로 바꾸는 순간 모니터1로 튀는" 문제가 생긴다.
+        screen = QApplication.screenAt(base.center())
+        if screen is None:
+            screen = QApplication.screenAt(base.topLeft())
+        screen = screen or self.screen() or QApplication.primaryScreen()
+        new_x = base.x()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            new_width = min(new_width, avail.width())  # 모니터 폭 자체를 넘지 않도록 상한
+            right_edge = avail.x() + avail.width()
+            if new_x + new_width > right_edge:
+                new_x = max(avail.x(), right_edge - new_width)
+            if new_x + new_width > right_edge:
+                # 창 테두리 여백 등으로 여전히 넘치면, 폭 자체를 마지막으로 한 번 더 줄임
+                new_width = right_edge - new_x
+
+        new_rect = QRect(new_x, base.y(), new_width, base.height())
+        self._restore_mode_geometry(new_rect)
+        self._mode_geometry["two"] = QRect(new_rect)
+
+    def _resize_to_span_monitors(self):
+        screens = QApplication.screens()
+        if len(screens) >= 2:
+            combined = QRect()
+            for s in screens:
+                combined = combined.united(s.geometry())
+        else:
+            # 모니터가 하나뿐이면(가장 흔한 경우) "여러 모니터를 다 채운다"는 의도를
+            # 그대로 옮겨서, 지금 창이 있는 모니터 전체를 채운다. 예전엔 여기서 아무 것도
+            # 안 하고 그냥 반환했는데, 그러면 창이 화면 가운데 있다가 Wide로 전환할 때
+            # (다른 폭 계산 로직 때문에) 오른쪽으로만 넓어지고 왼쪽은 그대로인 것처럼
+            # 보이는 문제가 있었다.
+            screen = QApplication.screenAt(self.normalGeometry().center()) or QApplication.primaryScreen()
+            if screen is None:
+                return
+            combined = QRect(screen.availableGeometry())
+
+        # 창이 최대화된 상태로 있으면 setGeometry() 요청을 창 관리자가 무시하거나
+        # 일부만 반영해서, 모니터2 쪽이 비어 보이는 문제가 생긴다 — 먼저 최대화를 해제한다.
+        if self.windowState() & Qt.WindowMaximized:
+            self.setWindowState(self.windowState() & ~Qt.WindowMaximized)
+        # 직전 모드에서 그려둔 콘텐츠가 남긴 숨은 최소 크기도 풀어준다(아래 참고).
+        self.setMinimumSize(1, 1)
+
+        # 창 크기가 모니터 경계와 정확히 딱 맞아떨어지면, 일부 창 관리자(KWin 포함)가
+        # 이를 '사실상 전체화면'으로 판단해 타이틀바/테두리를 자동으로 숨겨버리는 경우가 있다.
+        # 한쪽 변을 1px씩 안쪽으로 줄여서 이 감지를 피한다 (시각적으로는 거의 티가 안 남).
+        combined = combined.adjusted(0, 0, -1, -1)
+        self._wide_target_geometry = QRect(combined)  # 아래 seam 계산에서 창 관리자 확정을 기다리지 않고 씀
+        self.setGeometry(combined)
+
+    def _get_monitor_seams_in_viewport(self):
+        """페이지 뷰 영역(page_area 뷰포트) 좌표계 기준으로, 모니터와 모니터 사이 경계가 되는
+        x좌표 목록을 반환한다. Wide 모드에서 페이지가 이 경계에 걸쳐 잘려 보이는 걸 막기 위함.
+
+        뷰포트의 실제 화면상 절대 위치는 mapToGlobal()로 구하는 게 정석이지만, Wide 모드
+        진입 직후에는 방금 요청한 창 이동/리사이즈를 창 관리자(특히 X11 계열)가 아직
+        비동기로 확정하기 전이라 mapToGlobal()이 옛 위치를 돌려주는 경우가 있었다(그러면
+        모니터 경계 위치가 잘못 계산돼 한쪽 모니터가 실제보다 좁게 보이는 문제로 이어짐).
+        그래서 창의 절대 위치는 우리가 _resize_to_span_monitors()에서 직접 지정해둔 목표
+        좌표(_wide_target_geometry)를 신뢰하고, 거기에 "뷰포트가 창 안에서 상대적으로 어디
+        있는지"(사이드바 폭 등, 위젯 트리 내부 배치라 창 관리자 확정을 기다릴 필요 없이
+        항상 즉시 정확한 값)만 더해서 절대 위치를 스스로 계산한다."""
+        screens = QApplication.screens()
+        if len(screens) < 2:
+            return []
+        local_offset_x = self.page_area.viewport().mapTo(self, QPoint(0, 0)).x()
+        if self.view_mode == "wide" and self._wide_target_geometry is not None:
+            origin_x = self._wide_target_geometry.x() + local_offset_x
+        else:
+            origin_x = self.page_area.viewport().mapToGlobal(QPoint(0, 0)).x()
+        sorted_screens = sorted(screens, key=lambda s: s.geometry().x())
+        seams = []
+        for s in sorted_screens[1:]:
+            seam_x = s.geometry().x() - origin_x
+            if seam_x > 0:
+                seams.append(seam_x)
+        return seams
+
+    def toggle_bookmark_panel(self):
+        if self.splitter.sizes()[0] > 0:
+            current_width = self.splitter.sizes()[0]
+            self._bookmark_saved_width = current_width
+            total = sum(self.splitter.sizes())
+            self.splitter.setSizes([0, total])
+            self._fixed_page_width = total
+            self.bookmark_toggle_btn.setText("›")
+        else:
+            total = sum(self.splitter.sizes())
+            bw = min(self._bookmark_saved_width, max(total - 100, 0))
+            self.splitter.setSizes([bw, total - bw])
+            self._fixed_page_width = total - bw
+            self.bookmark_toggle_btn.setText("‹")
+            self._maybe_build_thumbnails()  # 접혀 있다가 방금 펼쳐졌고, 페이지 탭이 보이는 상태라면 이제야 처음 그림
+        self._position_bookmark_toggle()
+        if self.doc:
+            QTimer.singleShot(0, self.render_current_page)
+
+    def set_side_panel_view(self, which: str):
+        """왼쪽 패널 상단 [북마크]/[페이지] 스위치 — which는 'bookmark' 또는 'page'.
+        여기서는 어떤 탭을 보여줄지만 정하고, 실제 썸네일 렌더링 여부는 패널이
+        화면에 실제로 펼쳐져 있는지에 따라 _maybe_build_thumbnails가 따로 판단한다
+        (접힌 채로는 안 쓸 수도 있는 썸네일을 미리 만들 필요가 없기 때문)."""
+        if which == "bookmark":
+            self.side_stack.setCurrentWidget(self.bookmark_tree)
+            self.bookmark_switch_btn.setChecked(True)
+        else:
+            self.side_stack.setCurrentWidget(self.thumbnail_panel)
+            self.page_switch_btn.setChecked(True)
+            self._maybe_build_thumbnails()
+
+    def _maybe_build_thumbnails(self):
+        """사이드 패널이 실제로 펼쳐져 있고(=splitter 폭이 0보다 크고) 지금 보이는 탭이
+        [페이지]이며, 아직 한 번도 썸네일을 안 만들었다면 그때 처음 만든다.
+        패널이 접혀 있는 동안은(기본적으로 잘 안 쓰는 경우) 아무 것도 그리지 않아서,
+        큰 문서를 열 때 안 보이는 썸네일까지 미리 그리느라 버벅이는 일이 없다."""
+        if not self.doc or self.splitter.sizes()[0] <= 0:
+            return
+        if self.side_stack.currentWidget() is not self.thumbnail_panel:
+            return
+        if self.thumbnail_panel._thumb_widgets:
+            return
+        self.thumbnail_panel.rebuild()
+
+    # ---------- 파일 열기 / 북마크 ----------
+    def set_nav_enabled(self, enabled: bool):
+        self.prev_btn.setEnabled(enabled)
+        self.next_btn.setEnabled(enabled)
+
+    def open_pdf(self):
+        if not self._confirm_discard_changes():
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "PDF 파일 선택", "", "PDF Files (*.pdf)")
+        if not path:
+            return
+        self.load_pdf(path)
+
+    def merge_multiple_pdfs(self):
+        """여러 PDF를 골라 순서를 정한 뒤, 하나로 합친 '새 문서'를 만든다.
+        지금 열려 있던 문서를 편집하는 게 아니라 완전히 새로운 맥락에서 시작하는 기능이라,
+        병합 결과는 '제목 없음' 상태로 열리고(지금 문서는 닫힘) 저장하면 원하는 위치·이름을
+        정하게 된다. 지금 문서에 저장 안 한 편집이 있으면 병합을 확정하는 시점에 저장 여부를 묻는다."""
+        start_dir = self.settings.value("merge_dir", "") or (
+            os.path.dirname(self.current_file_path) if self.current_file_path else ""
+        )
+        dialog = MergeDialog(self, self._open_pdf_prompting_password, start_dir)
+        try:
+            if dialog.exec_() != QDialog.Accepted:
+                return
+            if dialog.last_dir:
+                self.settings.setValue("merge_dir", dialog.last_dir)
+            entries = dialog.entries()
+            if len(entries) < 2:
+                return
+            # 병합본이 지금 문서를 갈아끼우므로, 저장 안 한 편집이 있으면 여기서 묻는다
+            if not self._confirm_discard_changes():
+                return
+            self._merge_documents(entries, dialog.last_dir)
+        finally:
+            dialog.close_all_docs()  # 병합에 쓴/안 쓴 모든 원본 파일 핸들을 확실히 놓아준다
+
+    @staticmethod
+    def _normalize_toc(toc):
+        """set_toc()가 받아들이는 형태로 북마크 목록을 다듬는다: 첫 항목은 반드시 1단계이고,
+        한 항목 만에 두 단계 이상 깊어질 수 없다(원본 PDF의 북마크가 이 규칙을 어기는 경우가 있음)."""
+        out = []
+        prev = 0
+        for lvl, title, page in toc:
+            lvl = max(1, min(lvl, prev + 1))
+            out.append([lvl, title, page])
+            prev = lvl
+        return out
+
+    def _merge_documents(self, entries, save_dir: str = ""):
+        """entries: [(경로, 열어둔 fitz 문서), ...] 를 순서대로 이어붙여 새 문서로 연다.
+        각 원본 파일의 이름이 최상위 북마크가 되고, 그 파일 자체의 북마크는 그 아래로 붙는다."""
+        total = len(entries)
+        progress = QProgressDialog("병합 준비 중...", "취소", 0, total + 1, self)
+        progress.setWindowTitle("PDF 병합")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(400)
+        progress.setValue(0)
+
+        merged = fitz.open()
+        toc = []
+        try:
+            for i, (path, src) in enumerate(entries):
+                name = os.path.basename(path)
+                progress.setLabelText(f"{i + 1} / {total}: {name} 병합 중...")
+                progress.setValue(i)
+                QApplication.processEvents()
+                if progress.wasCanceled():
+                    self.status_label.setText("병합이 취소되었습니다")
+                    return
+                start = len(merged)
+                merged.insert_pdf(src)
+                toc.append([1, os.path.splitext(name)[0], start + 1])
+                try:
+                    for lvl, title, pg in src.get_toc(simple=True):
+                        if 1 <= pg <= len(src):
+                            toc.append([lvl + 1, title, start + pg])
+                except Exception:
+                    pass  # 북마크를 못 읽어도 쪽 병합 자체는 계속한다
+            progress.setLabelText("문서를 정리하는 중...")
+            progress.setValue(total)
+            QApplication.processEvents()
+            try:
+                merged.set_toc(self._normalize_toc(toc))
+            except Exception:
+                try:
+                    merged.set_toc([e for e in toc if e[0] == 1])  # 파일명 북마크만이라도 남긴다
+                except Exception:
+                    pass
+            data = merged.tobytes(garbage=3, deflate=True)
+        except Exception as e:
+            QMessageBox.warning(self, "병합 실패", f"PDF를 병합하는 중 문제가 발생했습니다.\n\n{e}")
+            return
+        finally:
+            merged.close()
+
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            new_doc = fitz.open(stream=data, filetype="pdf")
+            self._adopt_new_document(new_doc, None, dirty=True)  # 아직 저장 전 — Ctrl+S로 위치 선택
+            # 저장 창이 열릴 때 기본으로 제안할 이름/위치(원본들을 가져온 폴더)
+            self._default_save_path = os.path.join(save_dir, "병합본.pdf") if save_dir else "병합본.pdf"
+        finally:
+            QApplication.restoreOverrideCursor()
+        progress.setValue(total + 1)
+        # 새 문서를 갈아끼운 직후 화면을 다시 그리는 과정(레이아웃 확정 후 재렌더링 포함)이
+        # 상태 표시줄을 자기 기본 문구로 덮어쓰기 때문에, 그것들이 끝난 뒤에 안내를 띄운다.
+        # (그 사이 다른 문서로 바뀌었다면 이 안내는 더 이상 맞지 않으니 띄우지 않는다)
+        msg = f"{total}개 파일, 총 {len(new_doc)}쪽을 병합했습니다 — 저장하려면 Ctrl+S"
+        QTimer.singleShot(400, lambda: self.status_label.setText(msg) if self.doc is new_doc else None)
+
+    def dragEnterEvent(self, event):
+        urls = event.mimeData().urls()
+        if urls and any(u.toLocalFile().lower().endswith(".pdf") or is_hwp_path(u.toLocalFile())
+                        for u in urls):
+            event.acceptProposedAction()
+
+    def dropEvent(self, event):
+        urls = event.mimeData().urls()
+        event.acceptProposedAction()
+        # 한글 파일이 섞여 있으면 그쪽을 먼저 처리한다(PDF로 변환해서 문서로 연다)
+        hwp_paths = [u.toLocalFile() for u in urls if is_hwp_path(u.toLocalFile())]
+        if hwp_paths:
+            hwp_paths.sort(key=lambda p: os.path.basename(p).lower())
+            if len(hwp_paths) == 1:
+                self.open_hwp_as_new_document(hwp_paths[0])
+            else:
+                # 여러 개는 순서·합치기 등을 정해야 하므로 변환 대화상자에 담아서 보여준다
+                self.open_hwp_converter_dialog(hwp_paths)
+            return
+        for url in urls:
+            path = url.toLocalFile()
+            if path.lower().endswith(".pdf"):
+                if self._confirm_discard_changes():
+                    self.load_pdf(path)
+                break
+
+    # ---------- HWP / HWPX -> PDF ----------
+    def open_hwp_converter_dialog(self, initial_paths=None):
+        """메뉴의 [HWP-PDF 변환]: 한글 파일 여러 개를 PDF로 바꾸는 대화상자를 연다."""
+        if not isinstance(initial_paths, (list, tuple)):  # 메뉴 클릭 시 checked(bool)가 넘어올 수 있음
+            initial_paths = None
+        start_dir = self.settings.value("hwp_dir", "") or (
+            os.path.dirname(self.current_file_path) if self.current_file_path else "")
+        dlg = HwpToPdfDialog(self, self.settings, initial_paths, start_dir)
+        dlg.exec_()
+        if dlg.last_dir:
+            self.settings.setValue("hwp_dir", dlg.last_dir)
+
+    def _convert_hwp_files_to_temp(self, paths):
+        """hwp/hwpx 파일들을 임시 폴더의 PDF로 변환한다(진행창 + 취소 가능, 화면은 안 얼음).
+        반환: (임시폴더, [변환된 PDF 경로 또는 None, ...]). 실패 안내는 여기서 띄운다.
+        임시폴더는 쓰고 나서 호출한 쪽이 shutil.rmtree로 지운다."""
+        tmpdir = tempfile.mkdtemp(prefix="mongpdf_hwp_")
+        jobs = []
+        for i, src in enumerate(paths):
+            stem = os.path.splitext(os.path.basename(src))[0]
+            jobs.append((src, os.path.join(tmpdir, f"{i:03d}_{stem}.pdf")))
+
+        worker = HwpConvertWorker(
+            jobs, visible=self.settings.value("hwp_show_window", False, type=bool),
+            overwrite=True, parent=self)
+        results = {}
+        errors = {"fatal": None}
+        progress = QProgressDialog("한글 문서를 PDF로 변환하는 중...", "취소", 0,
+                                   len(jobs) if len(jobs) > 1 else 0, self)
+        progress.setWindowTitle("HWP-PDF 변환")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.setAutoClose(False)
+        progress.setAutoReset(False)
+        progress.canceled.connect(worker.cancel)
+        worker.file_started.connect(lambda i: progress.setLabelText(
+            f"한글 문서를 PDF로 변환하는 중... ({i + 1}/{len(jobs)})\n{os.path.basename(paths[i])}"))
+        worker.file_finished.connect(lambda i, st, msg: (
+            results.__setitem__(i, (st, msg)),
+            progress.setValue(len(results)) if len(jobs) > 1 else None))
+        worker.fatal.connect(lambda m: errors.__setitem__("fatal", m))
+        loop = QEventLoop()
+        worker.finished.connect(loop.quit)
+        progress.show()
+        worker.start()
+        loop.exec_()
+        worker.wait()
+        progress.close()
+        progress.deleteLater()
+
+        if errors["fatal"]:
+            QMessageBox.warning(self, "HWP-PDF 변환", errors["fatal"])
+            return tmpdir, [None] * len(paths)
+        out = []
+        fails = []
+        for i, (src, dst) in enumerate(jobs):
+            st, msg = results.get(i, ("skip", "취소됨"))
+            if st == "ok":
+                out.append(dst)
+            else:
+                out.append(None)
+                if st == "fail":
+                    fails.append(f"{os.path.basename(src)}: {msg}")
+        if fails:
+            QMessageBox.warning(
+                self, "HWP-PDF 변환",
+                "다음 파일을 변환하지 못했습니다.\n\n" + "\n".join(fails) +
+                "\n\n한글 창에 보안 확인창이 떠 있었다면, [HWP-PDF 변환] 대화상자에서 "
+                "'변환 중 한글 창 표시'를 켜고 다시 시도해 보세요.")
+        return tmpdir, out
+
+    def open_hwp_as_new_document(self, hwp_path: str):
+        """한글 파일 하나를 PDF로 변환해서 '새 문서'로 연다(지금 문서는 닫힘).
+        변환 결과는 임시로만 만들어 두고 '제목 없음(저장 전)' 상태로 열리며, 저장하면
+        원본 한글 파일과 같은 폴더·같은 이름의 .pdf가 기본값으로 제안된다."""
+        if not self._confirm_discard_changes():
+            return
+        tmpdir, outs = self._convert_hwp_files_to_temp([hwp_path])
+        try:
+            if not outs[0]:
+                return
+            new_doc = self._open_pdf_prompting_password(outs[0])
+            if new_doc is None:
+                return
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self._adopt_new_document(new_doc, None, dirty=True)
+                self._default_save_path = os.path.splitext(hwp_path)[0] + ".pdf"
+            finally:
+                QApplication.restoreOverrideCursor()
+            msg = f"'{os.path.basename(hwp_path)}'를 PDF로 변환했습니다 — 저장하려면 Ctrl+S"
+            QTimer.singleShot(400, lambda: self.status_label.setText(msg) if self.doc is new_doc else None)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)  # 문서는 메모리에서 열었으므로 임시 파일은 바로 지워도 됨
+
+    def insert_hwp_files(self, hwp_paths, insert_at: int):
+        """페이지뷰(썸네일)에 한글 파일을 놓았을 때: PDF로 변환해서 지금 문서의 insert_at
+        위치에 끼워넣는다(PDF를 놓았을 때와 동일하게, 지금 문서는 유지)."""
+        if not self.doc:
+            return
+        tmpdir, outs = self._convert_hwp_files_to_temp(hwp_paths)
+        try:
+            for pdf in outs:
+                if not pdf or not self.doc:
+                    continue
+                before = len(self.doc)
+                self.insert_external_pdf(pdf, insert_at)
+                insert_at += len(self.doc) - before
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def _open_pdf_prompting_password(self, path: str):
+        """path의 PDF를 열어서 반환한다.
+        손상되었거나 열 수 없는 파일이면 경고창을 띄우고 None을 반환.
+        암호로 보호된 파일이면 암호 입력창을 띄워 인증까지 마친 뒤 반환하고,
+        사용자가 입력을 취소하면 None을 반환한다(호출부의 커서 복원은 각자 책임진다).
+
+        파일을 경로로 직접 열면(fitz.open(path)) 문서를 닫을 때까지 원본 파일의 OS
+        핸들을 계속 붙잡고 있어서, Windows에서는 그동안 그 파일의 이름 변경·이동·삭제가
+        막힌다. 대신 파일 내용을 메모리로 한 번에 읽어들인 뒤 그 메모리로부터 열면,
+        읽자마자 원본 파일은 완전히 놓여나서 문서가 열려 있는 동안에도 자유롭게
+        다룰 수 있다 — Sumatra PDF 등 가벼운 뷰어들이 쓰는 방식과 같다."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            doc = fitz.open(stream=data, filetype="pdf")
+            # fitz.open은 손상된 파일도 일단 "열림" 상태로 반환하는 경우가 있어서,
+            # 페이지 수를 실제로 확인해봐야 진짜 열리는 파일인지 확실히 알 수 있다.
+            _ = len(doc)
+        except Exception as e:
+            QMessageBox.warning(
+                self, "파일 열기 실패",
+                f"PDF 파일을 여는 중 문제가 발생했습니다.\n{path}\n\n{e}\n\n"
+                "파일이 손상되었거나, 다른 프로그램에서 사용 중일 수 있습니다."
+            )
+            return None
+
+        # 암호로 보호된 PDF: fitz.open() 자체는 성공하지만(파일 구조 확인 정도는 됨),
+        # 실제 내용(페이지 렌더링, 텍스트 등)에 접근하려면 먼저 암호 인증을 통과해야 한다.
+        # is_encrypted는 인증에 성공하면 False로 바뀌므로, 인증 상태 확인에 이 값을 쓴다
+        # (needs_pass는 "원래 암호가 걸려 있던 파일인지"를 나타낼 뿐, 인증 후에도 값이 안 바뀜).
+        if doc.is_encrypted:
+            first_try = True
+            while doc.is_encrypted:
+                prompt = (
+                    "이 PDF는 암호로 보호되어 있습니다.\n암호를 입력하세요:"
+                    if first_try else
+                    "암호가 올바르지 않습니다. 다시 입력하세요:"
+                )
+                password, ok = QInputDialog.getText(
+                    self, "암호 입력", prompt, QLineEdit.Password
+                )
+                if not ok:
+                    doc.close()
+                    return None  # 사용자가 취소
+                first_try = False
+                # authenticate()는 실패 시 0, 성공 시 그 외의 값(권한 종류)을 반환한다.
+                if doc.authenticate(password):
+                    break
+        return doc
+
+    def load_pdf(self, path: str):
+        if not os.path.isfile(path):
+            QMessageBox.warning(self, "파일 열기 실패", f"파일을 찾을 수 없습니다.\n{path}")
+            return
+
+        # 파일이 손상됐는지/암호가 걸려있는지 확인하는 과정(암호 입력 대기 포함)은 커서를
+        # 굳이 모래시계로 바꿔둘 필요가 없다 — 실제로 문서를 불러와 화면에 준비하는
+        # 아래 단계부터 "로딩 중"임을 보여준다.
+        new_doc = self._open_pdf_prompting_password(path)
+        if new_doc is None:
+            return
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        self._adopt_new_document(new_doc, path, dirty=False)
+        QApplication.restoreOverrideCursor()
+
+    def _adopt_new_document(self, new_doc, file_path, dirty: bool = False):
+        """새로 열었거나 만든 문서(new_doc)를 지금 문서로 교체하고, 관련 상태를 전부
+        초기화한다. PDF 열기·여러 PDF 병합 등 '문서 전체를 새로 갈아끼우는' 모든 경로가
+        공통으로 쓴다. file_path가 None이면(예: 병합 직후, 아직 저장 전) 창 제목에
+        파일명 대신 '제목 없음'으로 표시된다."""
+        if self.doc:
+            self.doc.close()
+        self.doc = new_doc
+        self.current_file_path = file_path
+        self._dirty = dirty
+        self._default_save_path = None
+        self._undo_stack = []
+        self._redo_stack = []
+        self._page_clipboard = None
+        self._clipboard_mode = None
+        self._word_cache = {}
+        self._link_cache = {}
+        self._current_search_match = None
+        # 이전 파일 기준으로 만들어져 있던 페이지 썸네일은 지금 무효 — 진행 중이던 예약 배치도
+        # 무시하도록 세대를 올리고 비워둔다. (패널이 이미 펼쳐진 채로 [페이지] 탭을 보고 있었다면
+        # 곧이어 load_bookmarks -> _maybe_build_thumbnails가 새 문서 기준으로 즉시 다시 그린다.
+        # 접혀 있었다면 다음에 펼칠 때 그 시점 문서로 새로 만들어진다.)
+        self.thumbnail_panel._build_generation += 1
+        self.thumbnail_panel._clear_widgets()
+        self.current_page = 0
+        self._row_anchor = 0
+        self.zoom = MIN_ZOOM
+        self.set_nav_enabled(True)
+        # 문서를 여는 동안 창/스플리터 레이아웃이 여러 번 들썩이는데, 그 과정에서
+        # Two 자동전환 검사가 잘못 걸리지 않도록 잠깐(0.8초) 쉬게 한다.
+        self._suppress_auto_switch = True
+        QTimer.singleShot(800, lambda: setattr(self, "_suppress_auto_switch", False))
+        self._update_window_title()
+        self._sync_menu_actions_enabled()
+        self.load_bookmarks()  # 북마크 유무에 따라 토글 버튼 표시 여부까지 여기서 결정됨
+        self._position_bookmark_toggle()
+        # 북마크 패널이 새로 나타나거나 사라지면서 스플리터 레이아웃이 바뀔 수 있으므로,
+        # 그 레이아웃이 확정된 뒤에 렌더링해야 뷰 폭을 정확히 계산해 스크롤이 생기지 않는다.
+        QTimer.singleShot(0, self.render_current_page)
+
+    def load_bookmarks(self):
+        self.bookmark_tree.clear()
+        toc = self.doc.get_toc()  # [[level, title, page_number], ...] (page_number는 1부터 시작)
+        has_bookmarks = bool(toc)
+
+        if has_bookmarks:
+            stack = []  # (level, QTreeWidgetItem)
+            for level, title, page_number in toc:
+                item = QTreeWidgetItem([title])
+                item.setData(0, Qt.UserRole, page_number)
+                while stack and stack[-1][0] >= level:
+                    stack.pop()
+                if stack:
+                    stack[-1][1].addChild(item)
+                else:
+                    self.bookmark_tree.addTopLevelItem(item)
+                stack.append((level, item))
+            self.bookmark_tree.expandAll()
+
+        # 왼쪽 패널(북마크/페이지 스위치)은 북마크 유무와 무관하게 문서만 열려 있으면 항상 사용 가능
+        # — 페이지 썸네일 뷰는 북마크가 없는 문서에서도 유용하기 때문.
+        # 다만 문서를 "새로" 열 때의 초기 상태는 북마크 유무에 따라 다르게 시작한다:
+        #  - 북마크가 있으면: 패널을 펼친 채로 북마크 목록을 먼저 보여줌
+        #  - 북마크가 없으면: 패널은 접어둔 채로 시작하고(내용은 미리 [페이지] 뷰로 맞춰둠),
+        #    사용자가 펼치기 스위치를 누르는 순간 바로 페이지 썸네일이 나오도록 함
+        # (스플리터 크기를 먼저 확정한 뒤에 뷰를 전환해야, set_side_panel_view 안에서
+        #  "패널이 지금 실제로 펼쳐져 있는가"를 정확히 판단해서 불필요한 썸네일 생성을 피할 수 있다)
+        self.side_panel.show()
+        self.bookmark_toggle_btn.show()
+        if has_bookmarks:
+            self.bookmark_toggle_btn.setText("‹")
+            self.splitter.setSizes([self._bookmark_saved_width, self._fixed_page_width])
+        else:
+            self.bookmark_toggle_btn.setText("›")
+            total = sum(self.splitter.sizes())
+            self.splitter.setSizes([0, total])
+            self._fixed_page_width = total
+        self.set_side_panel_view("bookmark" if has_bookmarks else "page")
+
+    def jump_to_bookmark(self, item, column):
+        page_number = item.data(0, Qt.UserRole)
+        if page_number is None:
+            return
+        self._navigate_to(page_number - 1)
+
+    def go_to_page_from_input(self):
+        if not self.doc:
+            return
+        text = self.page_input.text().strip()
+        if not text:
+            return
+        self._navigate_to(int(text) - 1)
+        self.page_input.clear()
+
+    # ---------- 텍스트 검색 ----------
+    def find_next_match(self):
+        """검색창에서 Enter — 지금 위치 다음(문서 끝까지 가면 처음으로 순환)의 첫 매치를 찾아 이동한다.
+        전체 문서를 미리 다 훑어서 목록으로 만들어두지 않고, 브라우저의 Ctrl+F처럼 그때그때
+        한 건씩만 찾는다 — 이래야 대용량 문서에서도 검색 시작이 항상 즉각적이다."""
+        query = self.search_input.text().strip()
+        if not query or not self.doc:
+            return
+        n = len(self.doc)
+
+        if query != self._search_query:
+            # 새로운 검색어 — 지금 페이지부터 새로 찾기 시작
+            self._search_query = query
+            self._search_page_idx = self.current_page
+            self._search_match_idx = -1
+
+        # 1) 지금 찾고 있던 페이지에 이어서 다음 매치가 더 있는지 먼저 확인
+        try:
+            rects = self.doc[self._search_page_idx].search_for(query)
+        except Exception:
+            rects = []
+        next_idx = self._search_match_idx + 1
+        if rects and next_idx < len(rects):
+            self._search_match_idx = next_idx
+            self._set_search_match(self._search_page_idx, rects[next_idx])
+            return
+
+        # 2) 없으면 다음 페이지부터 순서대로(끝까지 가면 처음으로 되돌아와서) 찾는다
+        for step in range(1, n + 1):
+            page_idx = (self._search_page_idx + step) % n
+            try:
+                rects = self.doc[page_idx].search_for(query)
+            except Exception:
+                rects = []
+            if rects:
+                self._search_page_idx = page_idx
+                self._search_match_idx = 0
+                self._set_search_match(page_idx, rects[0])
+                return
+
+        # 어디에도 없음 — render_current_page()가 상태표시줄을 자기 기본 메시지로 다시 덮어쓰므로,
+        # 안내 메시지는 반드시 그 뒤에 설정해야 한다.
+        self._current_search_match = None
+        self.render_current_page()
+        self.status_label.setText(f"'{query}' 검색 결과가 없습니다")
+
+    def _set_search_match(self, page_idx: int, rect_pt):
+        self._current_search_match = (page_idx, rect_pt)
+        self._navigate_to(page_idx)  # 내부에서 render_current_page()까지 호출됨
+        self.status_label.setText(f"'{self._search_query}' 찾음 — {page_idx + 1}쪽")
+
+    # ---------- 페이지 편집: 복사 / 잘라내기 / 붙여넣기 / 순서 이동 ----------
+    def handle_ctrl_c(self):
+        """Ctrl+C는 상황에 따라 다르게 동작한다:
+        - 문서 뷰에서 텍스트를 드래그로 선택해둔 상태면 그 텍스트를 클립보드로 복사
+        - 그게 아니면(페이지 썸네일을 선택해둔 상태 등) 기존처럼 페이지 자체를 복사"""
+        label = self.page_area.label
+        if label.has_text_selection():
+            label.copy_selected_text()
+            self.status_label.setText("선택한 텍스트를 복사했습니다")
+        else:
+            self.copy_selected_pages()
+
+    def copy_selected_pages(self):
+        if not self.doc or not self.selected_pages:
+            return
+        indices = sorted(self.selected_pages)
+        clip = fitz.open()
+        for i in indices:
+            clip.insert_pdf(self.doc, from_page=i, to_page=i)
+        self._page_clipboard = clip
+        self._clipboard_mode = "copy"
+        self.status_label.setText(f"{len(indices)}쪽 복사됨 — 페이지를 선택하고 Ctrl+V로 붙여넣으세요")
+
+    def cut_selected_pages(self):
+        if not self.doc or not self.selected_pages:
+            return
+        self._snapshot_before_edit()
+        indices = sorted(self.selected_pages)
+        clip = fitz.open()
+        for i in indices:
+            clip.insert_pdf(self.doc, from_page=i, to_page=i)
+        self._page_clipboard = clip
+        self._clipboard_mode = "cut"
+        for i in reversed(indices):
+            self.doc.delete_page(i)
+        self.selected_pages = set()
+        self.current_page = max(0, min(self.current_page, len(self.doc) - 1))
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(f"{len(indices)}쪽 잘라내기됨 — 페이지를 선택하고 Ctrl+V로 붙여넣으세요")
+
+    def delete_selected_pages(self):
+        """잘라내기와 달리 클립보드에 담지 않고 선택된 페이지를 그냥 삭제한다."""
+        if not self.doc or not self.selected_pages:
+            return
+        if len(self.selected_pages) >= len(self.doc):
+            QMessageBox.warning(self, "삭제 불가", "문서의 모든 페이지를 지울 수는 없습니다. 최소 한 쪽은 남아 있어야 합니다.")
+            return
+
+        count = len(self.selected_pages)
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("페이지 삭제")
+        box.setText(f"선택한 {count}쪽을 삭제하시겠습니까?")
+        yes_btn = box.addButton("예", QMessageBox.YesRole)
+        box.addButton("아니요", QMessageBox.NoRole)
+        box.setDefaultButton(yes_btn)
+        box.exec_()
+        if box.clickedButton() is not yes_btn:
+            return
+
+        self._snapshot_before_edit()
+        indices = sorted(self.selected_pages)
+        for i in reversed(indices):
+            self.doc.delete_page(i)
+        self.selected_pages = set()
+        self.current_page = max(0, min(self.current_page, len(self.doc) - 1))
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(f"{count}쪽 삭제됨")
+
+    def paste_pages(self):
+        if not self.doc or self._page_clipboard is None or len(self._page_clipboard) == 0:
+            return
+        self._snapshot_before_edit()
+        # 임의의 페이지를 클릭(선택)한 뒤 Ctrl+V를 누르면 그 페이지 뒤에 붙는다.
+        # 아무것도 선택돼 있지 않으면 현재 보고 있는 페이지 뒤에 붙는다.
+        insert_at = (max(self.selected_pages) + 1) if self.selected_pages else self.current_page + 1
+        count = len(self._page_clipboard)
+        self.doc.insert_pdf(self._page_clipboard, start_at=insert_at)
+        self.selected_pages = set(range(insert_at, insert_at + count))
+        self.current_page = insert_at
+        if self._clipboard_mode == "cut":
+            # 잘라내기는 한 번 붙여넣으면 소진 — 다시 붙이려면 새로 복사/잘라내기해야 함(일반적인 편집기 동작)
+            self._page_clipboard = None
+            self._clipboard_mode = None
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(f"{count}쪽 붙여넣기됨")
+
+    def insert_blank_page(self, after_index: int):
+        """after_index 페이지 바로 뒤에 빈 페이지를 한 장 끼워넣는다.
+        새 페이지 크기는 기준이 된 페이지와 동일하게 맞춘다(문서마다 페이지 크기가
+        다를 수 있으므로, 지금 선택된 페이지 크기를 그대로 따라가는 게 자연스럽다)."""
+        if not self.doc:
+            return
+        after_index = max(0, min(after_index, len(self.doc) - 1))
+        ref_page = self.doc[after_index]
+        width, height = ref_page.rect.width, ref_page.rect.height
+        if width <= 0 or height <= 0:
+            width, height = 595, 842  # A4 기본값 (혹시 모를 이상치 대비)
+
+        self._snapshot_before_edit()
+        insert_at = after_index + 1
+        self.doc.new_page(pno=insert_at, width=width, height=height)
+        self.selected_pages = {insert_at}
+        self.current_page = insert_at
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(f"{insert_at + 1}번째 자리에 빈 페이지를 추가했습니다")
+
+    def insert_external_pdf(self, path: str, insert_at: int):
+        """페이지뷰에 다른 PDF 파일을 드래그해서 놓았을 때, 그 파일의 모든 페이지를
+        지금 열려 있는 문서의 insert_at 위치에 통째로 끼워넣는다.
+        (파일 열기와 달리 지금 문서는 그대로 유지되고, 새 파일의 내용만 추가됨)"""
+        if not self.doc:
+            return
+        src = self._open_pdf_prompting_password(path)
+        if src is None:
+            return
+        if len(src) == 0:
+            src.close()
+            return
+
+        self._snapshot_before_edit()
+        insert_at = max(0, min(insert_at, len(self.doc)))
+        count = len(src)
+        try:
+            self.doc.insert_pdf(src, start_at=insert_at)
+        except Exception as e:
+            QMessageBox.warning(
+                self, "파일 삽입 실패",
+                f"PDF 내용을 삽입하는 중 문제가 발생했습니다.\n{path}\n\n{e}"
+            )
+            return
+        finally:
+            src.close()  # 예외가 나더라도 원본 파일 핸들은 반드시 닫는다(파일 잠김 방지)
+        self.selected_pages = set(range(insert_at, insert_at + count))
+        self.current_page = insert_at
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(
+            f"'{os.path.basename(path)}' {count}쪽을 {insert_at + 1}번째 자리에 끼워넣었습니다"
+        )
+
+    def move_pages(self, indices, insert_before: int) -> int:
+        """indices(문서 내 0-index 페이지들)를 insert_before 위치 앞으로 옮긴다.
+        반환값: 이동한 페이지 묶음의 새 시작 인덱스."""
+        self._snapshot_before_edit()
+        indices = sorted(indices)
+        temp = fitz.open()
+        for i in indices:
+            temp.insert_pdf(self.doc, from_page=i, to_page=i)
+        removed_before_insert = len([i for i in indices if i < insert_before])
+        for i in reversed(indices):
+            self.doc.delete_page(i)
+        new_pos = insert_before - removed_before_insert
+        self.doc.insert_pdf(temp, start_at=new_pos)
+        temp.close()
+        self.mark_dirty()
+        return new_pos
+
+    def refresh_after_edit(self):
+        """페이지 구성이 바뀐 뒤(잘라내기/붙여넣기/순서 변경) 썸네일과 문서 화면을 다시 그린다.
+        패널이 지금 화면에 펼쳐져 보이는 중이면 바로 새로 그리고, 접혀 있으면 지금 다시 그릴
+        필요 없이 비워만 두었다가 다음에 펼칠 때 그 시점 문서 상태로 새로 만든다."""
+        if not self.doc:
+            return
+        self.current_page = max(0, min(self.current_page, len(self.doc) - 1))
+        self._row_anchor = self.current_page
+        self._word_cache = {}  # 페이지 순서가 바뀌었을 수 있으니 캐시된 단어 좌표는 폐기
+        self._link_cache = {}  # 링크 좌표도 마찬가지
+        self._current_search_match = None  # 페이지 구성이 바뀌면 검색 하이라이트 위치도 더 이상 유효하지 않음
+        self.thumbnail_panel._build_generation += 1  # 진행 중이던 예약 배치가 있다면 무시하도록
+        self.thumbnail_panel._clear_widgets()
+        self._maybe_build_thumbnails()
+        self.render_current_page()
+
+    # ---------- 실행취소 / 재실행 ----------
+    def _snapshot_before_edit(self):
+        """페이지 구성을 바꾸는 편집(잘라내기/붙여넣기/순서 이동) 직전에 현재 상태를 저장해둔다."""
+        if not self.doc:
+            return
+        try:
+            data = self.doc.tobytes()
+        except Exception:
+            return
+        self._undo_stack.append(data)
+        # 개수 제한(30단계)만으로는 부족하다: 문서 한 개가 수십 MB인 경우(예: 스캔 PDF)
+        # 30단계면 수백 MB~1GB까지 치솟을 수 있어서, 총 용량 기준으로도 함께 잘라낸다.
+        # 오래된 기록부터 버리므로 최근 몇 단계는 항상 되돌릴 수 있다.
+        while len(self._undo_stack) > self._undo_limit:
+            self._undo_stack.pop(0)
+        while len(self._undo_stack) > 1 and sum(len(d) for d in self._undo_stack) > self._undo_bytes_limit:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()  # 새로 편집을 하면 이전에 되돌렸던 미래(redo)는 의미가 없어짐
+        self._sync_menu_actions_enabled()
+
+    def _reload_doc_from_bytes(self, data: bytes):
+        new_doc = fitz.open(stream=data, filetype="pdf")
+        old_doc = self.doc
+        self.doc = new_doc
+        if old_doc:
+            old_doc.close()
+        self.selected_pages = set()
+        self.current_page = max(0, min(self.current_page, len(self.doc) - 1))
+        self._word_cache = {}
+        self._link_cache = {}
+        self._current_search_match = None
+
+    def undo(self):
+        if not self._undo_stack or not self.doc:
+            return
+        current_bytes = self.doc.tobytes()
+        data = self._undo_stack.pop()
+        self._redo_stack.append(current_bytes)
+        self._reload_doc_from_bytes(data)
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText("실행취소함")
+        self._sync_menu_actions_enabled()
+
+    def redo(self):
+        if not self._redo_stack or not self.doc:
+            return
+        current_bytes = self.doc.tobytes()
+        data = self._redo_stack.pop()
+        self._undo_stack.append(current_bytes)
+        self._reload_doc_from_bytes(data)
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText("재실행함")
+        self._sync_menu_actions_enabled()
+
+    # ---------- 저장 ----------
+    def mark_dirty(self):
+        self._dirty = True
+        self._update_window_title()
+        self._sync_menu_actions_enabled()
+
+    def _update_window_title(self):
+        if not self.current_file_path:
+            if self.doc is not None:
+                prefix = "● " if self._dirty else ""
+                self.setWindowTitle(f"{prefix}제목 없음 — {APP_TITLE}")
+            else:
+                self.setWindowTitle(APP_TITLE)
+            return
+        name = os.path.basename(self.current_file_path)
+        prefix = "● " if self._dirty else ""
+        self.setWindowTitle(f"{prefix}{name} — {APP_TITLE}")
+
+    def save_pdf(self, path: str = None):
+        if not self.doc:
+            return
+        target = path or self.current_file_path
+        if not target:
+            self.save_pdf_as()
+            return
+        tmp_path = target + ".mongtmp"
+        try:
+            # 원본과 같은 경로에 곧바로 저장하면 PyMuPDF가 "증분 저장이 아니면 안 된다"고
+            # 막는 경우가 있어서, 임시 파일에 먼저 쓰고 나서 원래 경로로 바꿔치기한다.
+            # (os.replace는 원자적이라, 쓰다가 실패해도 원본이 깨지지 않는다.)
+            self.doc.save(tmp_path, deflate=True)
+            os.replace(tmp_path, target)
+            self.current_file_path = target
+            self._dirty = False
+            self._update_window_title()
+            self._sync_menu_actions_enabled()
+            self.status_label.setText(f"저장 완료 ({os.path.basename(target)})")
+        except Exception as e:
+            # 실패했으면 쓰다 만 임시 파일이 원본 옆에 남지 않도록 치운다
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            QMessageBox.warning(self, "저장 실패", f"파일을 저장하지 못했습니다.\n{e}")
+
+    def save_pdf_as(self):
+        if not self.doc:
+            return
+        if self.current_file_path:
+            default_name = os.path.basename(self.current_file_path)
+        else:
+            default_name = self._default_save_path or "untitled.pdf"
+        path, _ = QFileDialog.getSaveFileName(self, "다른 이름으로 저장하기", default_name, "PDF Files (*.pdf)")
+        if not path:
+            return
+        self.save_pdf(path)
+
+    def _confirm_discard_changes(self) -> bool:
+        """저장하지 않은 편집 내용이 있으면 저장/취소를 묻는다. 계속 진행해도 되면 True."""
+        if not self.doc or not self._dirty:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("저장하지 않은 변경사항")
+        box.setText("저장하지 않은 편집 내용이 있습니다. 저장할까요?")
+        # 표준 버튼(Save/Discard/Cancel)은 시스템 로캘에 따라 영어로 뜰 수 있어서,
+        # 항상 한국어로 보이도록 직접 버튼을 만든다.
+        save_btn = box.addButton("저장", QMessageBox.AcceptRole)
+        box.addButton("저장 안 함", QMessageBox.DestructiveRole)  # 클릭 여부는 아래에서 "취소/저장이 아닌 경우"로 판정
+        cancel_btn = box.addButton("취소", QMessageBox.RejectRole)  # Esc/창 닫기와도 자동으로 연결됨
+        box.setDefaultButton(save_btn)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked is cancel_btn:
+            return False
+        if clicked is save_btn:
+            self.save_pdf()
+            return not self._dirty  # 저장이 실패했다면(경고창에서 확인만 누른 상태) 진행하지 않음
+        return True  # 저장 안 함
+
+    def close_document(self):
+        """지금 열려 있는 문서를 닫고 '문서 없음' 상태로 되돌린다. (프로그램 종료가 아님)"""
+        if not self.doc:
+            return
+        if not self._confirm_discard_changes():
+            return
+        self.doc.close()
+        self.doc = None
+        self.current_file_path = None
+        self._dirty = False
+        self._undo_stack = []
+        self._redo_stack = []
+        self._page_clipboard = None
+        self._clipboard_mode = None
+        self.selected_pages = set()
+        self.current_page = 0
+        self.bookmark_tree.clear()
+        self.thumbnail_panel.rebuild()
+        self.side_panel.hide()
+        self.bookmark_toggle_btn.hide()
+        self.set_nav_enabled(False)
+        self.page_area.label.clear()
+        self.page_area.label.resize(0, 0)
+        self.status_label.setText("PDF를 열어주세요")
+        self.setWindowTitle(APP_TITLE)
+        self._sync_menu_actions_enabled()
+
+    # ---------- 상단 [메뉴] 드롭다운 ----------
+    def _show_main_menu(self):
+        self._sync_menu_actions_enabled()
+        pos = self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft())
+        self.main_menu.exec_(pos)
+
+    def _sync_menu_actions_enabled(self):
+        has_doc = self.doc is not None
+        self.save_action.setEnabled(has_doc and self._dirty)
+        self.save_as_action.setEnabled(has_doc)
+        self.undo_action.setEnabled(bool(self._undo_stack))
+        self.redo_action.setEnabled(bool(self._redo_stack))
+        self.print_action.setEnabled(has_doc)
+        self.export_image_action.setEnabled(has_doc)
+        self.close_doc_action.setEnabled(has_doc)
+
+    # ---------- 렌더링 ----------
+    def _add_page_border(self, img: QImage) -> QImage:
+        """화면에 표시되는 페이지 이미지 가장자리에 옅은 테두리선을 그린다(인쇄물에는 영향 없음)."""
+        painter = QPainter(img)
+        painter.setPen(QPen(QColor(171, 171, 171), 1))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRect(0, 0, img.width() - 1, img.height() - 1)
+        painter.end()
+        return img
+
+    def _composite_row(self, slots, vw, vh, margin, gap, left_align, seams=None,
+                        segment_starts=None, counts_per_segment=None):
+        """slots: [(page_idx_or_None, QImage_or_None, w, h), ...] 를 한 줄로 이어 그린 합성 이미지와
+        클릭 판정 영역 목록을 반환. page_idx가 None인 슬롯은 빈 칸(Two 모드의 1쪽 왼쪽 공백)으로,
+        이미지도 클릭 영역도 만들지 않는다.
+
+        segment_starts/counts_per_segment가 함께 주어지면(Wide 모드), slots를 모니터 구간
+        개수만큼 순서대로 나눠서 각 구간의 시작 위치부터 새로 배치한다 — 한 구간에 남는
+        공간이 있어도 거기서 끝내고 다음 구간으로 안 넘겨서, 모니터마다 정해진 자기 몫만큼만
+        채워지게 한다(구간 하나가 사이드바 등으로 좁아져도 다른 구간에는 영향이 없음).
+
+        segment 정보 없이 seams만 주어지면(기존 방식), 어떤 페이지가 모니터 경계에 걸쳐
+        잘려 보일 것 같으면 그 페이지를 통째로 다음 모니터 시작 위치로 밀어서 배치한다."""
+        avail_w = max(vw - margin * 2, 10)
+
+        composite = QImage(vw, vh, QImage.Format_RGB888)
+        composite.fill(QColor(245, 245, 245))
+        painter = QPainter(composite)
+        painter.setRenderHint(QPainter.Antialiasing)
+
+        regions = []
+        drawn = []  # (page_idx, im, w, h, x) — 실제로 그려진 것만
+
+        if segment_starts is not None and counts_per_segment is not None:
+            slot_iter = iter(slots)
+            for seg_start, seg_count in zip(segment_starts, counts_per_segment):
+                x = seg_start
+                for _ in range(seg_count):
+                    try:
+                        page_idx, im, w, h = next(slot_iter)
+                    except StopIteration:
+                        break
+                    if im is not None:
+                        painter.drawImage(x, margin, im)
+                        regions.append((page_idx, x, w))
+                    drawn.append((page_idx, im, w, h, x))
+                    x += w + gap
+        else:
+            total_content_w = sum(w for _, _, w, _ in slots) + gap * (len(slots) - 1) if slots else 0
+            if left_align:
+                start_x = margin
+            else:
+                start_x = margin + max(0, (avail_w - total_content_w) // 2)
+            x = start_x
+            for page_idx, im, w, h in slots:
+                if seams:
+                    for seam in seams:
+                        if x < seam < x + w:
+                            x = seam  # 경계에 걸치지 않도록 다음 모니터 시작 위치로 통째로 밀기
+                            break
+                if x + w > vw - margin:
+                    break  # 남은 공간에 안 들어가면 이후 페이지는 그리지 않음
+                if im is not None:
+                    painter.drawImage(x, margin, im)
+                    regions.append((page_idx, x, w))
+                drawn.append((page_idx, im, w, h, x))
+                x += w + gap
+
+        # 선택된 페이지들: 두툼한 파란색 둥근 테두리 — 아직 클릭으로 선택한 적 없으면 아무 것도 안 그림
+        border_width = 6
+        border_radius = 10
+        accent = QColor("#5C8AE0")  # 로고와 같은 계열의 파란색
+        for page_idx, im, w, h, sx in drawn:
+            if page_idx is not None and page_idx in self.selected_pages:
+                pen = QPen(accent, border_width)
+                pen.setJoinStyle(Qt.RoundJoin)
+                painter.setPen(pen)
+                painter.setBrush(Qt.NoBrush)
+                rect = QRectF(
+                    sx - border_width / 2 - 1,
+                    margin - border_width / 2 - 1,
+                    w + border_width + 2,
+                    h + border_width + 2,
+                )
+                painter.drawRoundedRect(rect, border_radius, border_radius)
+
+        painter.end()
+        return composite, regions
+
+    def show_about(self):
+        QMessageBox.information(
+            self, "프로그램 정보",
+            f"{APP_TITLE}\n버전 {APP_VERSION}\n\nPyQt5 + PyMuPDF 기반 PDF 뷰어/페이지 편집기 (GPL-3.0)"
+        )
+
+    def render_current_page(self):
+        if not self.doc:
+            return
+
+        viewport_size = self.page_area.viewport().size()
+        vw, vh = viewport_size.width(), viewport_size.height()
+        if vw <= 0 or vh <= 0:
+            return
+
+        self._page_regions = []
+        text_words_px = None  # Single 모드 + 페이지 맞춤 상태에서만 채워짐 (그 외엔 텍스트 선택 비활성)
+        target_page = self.doc[self.current_page]
+        page_w_pt, page_h_pt = target_page.rect.width, target_page.rect.height
+        if page_w_pt <= 0 or page_h_pt <= 0:
+            return
+
+        if self.zoom > MIN_ZOOM:
+            # 확대 상태: 선택된(현재) 페이지 한 장만, 폭/높이 둘 다 맞춰서 렌더링
+            fit_scale = min(vw / page_w_pt, vh / page_h_pt)
+            final_scale = max(fit_scale, 0.01) * self.zoom
+            pix = target_page.get_pixmap(matrix=fitz.Matrix(final_scale, final_scale))
+            img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+            img = self._add_page_border(img)
+            # 확대 상태에서도 글자 위 드래그=텍스트 선택(여백 드래그=화면 이동). 이미지가 QLabel에
+            # 1:1로 놓이므로 PDF 좌표에 final_scale만 곱하면 된다.
+            text_words_px = [
+                (QRectF(x0 * final_scale, y0 * final_scale, (x1 - x0) * final_scale, (y1 - y0) * final_scale),
+                 text, self.current_page, block_no, line_no)
+                for (x0, y0, x1, y1, text, block_no, line_no) in self._get_page_words(self.current_page)
+            ]
+        else:
+            margin = 9
+            avail_h = max(vh - margin * 2, 10)
+            avail_w = max(vw - margin * 2, 10)
+            gap = 10
+
+            if self.view_mode == "single":
+                # 항상 정확히 한 장만, 폭/높이 모두 맞춤
+                self._row_anchor = self.current_page
+                fit_scale = min(vw / page_w_pt, vh / page_h_pt)
+                pix = target_page.get_pixmap(matrix=fitz.Matrix(fit_scale, fit_scale))
+                img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+                img = self._add_page_border(img)
+                self._page_regions = [(self.current_page, 0, img.width())]
+
+                # 텍스트 드래그 선택: 이 상태(확대 안 한 Single 모드)에서는 페이지 이미지와
+                # QLabel 좌표가 1:1로 정확히 대응하기 때문에, PDF 단어 좌표에 fit_scale만
+                # 곱하면 바로 화면 픽셀 좌표가 된다.
+                text_words_px = [
+                    (QRectF(x0 * fit_scale, y0 * fit_scale, (x1 - x0) * fit_scale, (y1 - y0) * fit_scale),
+                     text, self.current_page, block_no, line_no)
+                    for (x0, y0, x1, y1, text, block_no, line_no) in self._get_page_words(self.current_page)
+                ]
+
+            elif self.view_mode == "two":
+                # 두 쪽 스프레드: 1쪽은 혼자 오른쪽에(왼쪽은 빈 칸), 이후 (2,3)(4,5)... 순으로
+                # 짝-홀 페이지가 묶여 홀수 쪽이 항상 오른쪽에 오도록 한다(일반적인 책 펼침 방식).
+                # 단, 문서가 아주 짧으면(1~2쪽) 이 '표지 공백' 컨셉을 다르게 적용한다:
+                # 1쪽뿐이면 중앙 정렬은 유지하되 왼쪽 자리에, 2쪽이면 공백 없이 나란히.
+                if len(self.doc) == 1:
+                    spread_start = 0
+                    self._row_anchor = 0
+                    real_indices = [0]
+                    blank_side = "right"  # 페이지는 왼쪽 자리, 오른쪽은 비워서 중앙 정렬감 유지
+                elif len(self.doc) == 2:
+                    spread_start = 0
+                    self._row_anchor = 0
+                    real_indices = [0, 1]
+                    blank_side = None
+                else:
+                    spread_start = self._two_mode_spread_start(self._row_anchor)
+                    self._row_anchor = spread_start
+                    if spread_start == 0:
+                        real_indices = [0]
+                        blank_side = "left"
+                    elif spread_start + 1 < len(self.doc):
+                        real_indices = [spread_start, spread_start + 1]
+                        blank_side = None
+                    else:
+                        real_indices = [spread_start]  # 마지막 쪽이 짝을 못 찾는 경우
+                        blank_side = "right"  # 왼쪽 자리에 표시, 오른쪽은 공백
+
+                if self.current_page not in real_indices:
+                    self.current_page = spread_start
+
+                ref_page = self.doc[real_indices[0]]
+                rw_pt, rh_pt = ref_page.rect.width, ref_page.rect.height
+                slot_count = len(real_indices) + (1 if blank_side else 0)
+                max_scale_by_height = avail_h / max(rh_pt, 0.01)
+                total_gap = gap * (slot_count - 1)
+                rounding_slack = slot_count * 2
+                scale_by_width = (avail_w - total_gap - rounding_slack) / max(slot_count * rw_pt, 0.01)
+                scale = max(min(max_scale_by_height, scale_by_width), 0.01)
+
+                blank_slot = (None, None, int(rw_pt * scale), int(rh_pt * scale))
+                slots = []  # (page_idx_or_None, QImage_or_None, w, h)
+                if blank_side == "left":
+                    slots.append(blank_slot)
+                for idx in real_indices:
+                    p = self.doc[idx]
+                    pix = p.get_pixmap(matrix=fitz.Matrix(scale, scale))
+                    pimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+                    pimg = self._add_page_border(pimg)
+                    slots.append((idx, pimg, pimg.width(), pimg.height()))
+                if blank_side == "right":
+                    slots.append(blank_slot)
+
+                img, self._page_regions = self._composite_row(
+                    slots, vw, vh, margin, gap, left_align=False
+                )
+
+                # 텍스트 드래그 선택: Two 모드는 페이지가 나란히 두 장(또는 한 장) 놓이는 것뿐이라,
+                # 각 페이지가 실제로 그려진 x 시작점(_page_regions)과 y 시작점(margin, 모든 페이지가
+                # 같은 줄에 놓이므로 공통)만 알면 Single 모드와 똑같은 방식으로 좌표를 옮길 수 있다.
+                text_words_px = []
+                for page_idx, x_start, _width in self._page_regions:
+                    for (x0, y0, x1, y1, text, block_no, line_no) in self._get_page_words(page_idx):
+                        text_words_px.append((
+                            QRectF(x_start + x0 * scale, margin + y0 * scale, (x1 - x0) * scale, (y1 - y0) * scale),
+                            text, page_idx, block_no, line_no
+                        ))
+
+            else:  # "wide"
+                # 한 줄에 몇 장을 보여줄지, 그리고 페이지를 얼마나 크게 그릴지는 모두
+                # 창 크기만으로 정해지는 '고정값' — 매 묶음마다 다시 계산하지 않는다.
+                # 이래야 문서 끝(페이지가 몇 장 안 남은 마지막 묶음)까지 갔다가 되돌아와도
+                # 그 전/다음 묶음들의 경계와 페이지 크기가 흔들리지 않는다.
+                pages_per_row = self._wide_pages_per_row()
+                max_pages_available = min(len(self.doc) - self._row_anchor, pages_per_row)
+                scale = self._wide_page_scale()
+
+                # 모니터 구간마다 몇 장씩 배정할지 먼저 정한다 — 한 구간에 남는 공간이
+                # 있어도 다음 구간으로 넘기지 않아서, 사이드바로 좁아진 구간은 그만큼만
+                # 적게, 온전한 구간은 항상 3장이 나온다.
+                page_disp_w = self.doc[0].rect.width * scale
+                segments = self._wide_segments()
+                seg_counts = []
+                remaining = max_pages_available
+                for _, width in segments:
+                    n_seg = min(self._wide_seg_page_count(width, page_disp_w, gap), remaining)
+                    n_seg = max(n_seg, 0)
+                    seg_counts.append(n_seg)
+                    remaining -= n_seg
+
+                shown = []  # (page_idx, QImage, disp_w)
+                idx = self._row_anchor
+                for count in seg_counts:
+                    for _ in range(count):
+                        if idx >= len(self.doc):
+                            break
+                        p = self.doc[idx]
+                        p_pw_pt, p_ph_pt = p.rect.width, p.rect.height
+                        if p_pw_pt <= 0 or p_ph_pt <= 0:
+                            break
+                        # 기준(1쪽)과 페이지 크기가 다른 문서(예: 페이지마다 용지 크기가
+                        # 섞여 있는 PDF)에서는, 전체에 적용하는 고정 배율(scale) 그대로
+                        # 그리면 이 페이지만 자기 칸 폭이나 세로 가용 공간을 넘어서 잘려
+                        # 보일 수 있다. 그런 페이지만 배율을 한 번 더 줄여서 절대 잘리지
+                        # 않게 안전장치를 둔다(3항 원칙: 잘리느니 차라리 더 작게).
+                        page_scale = scale
+                        if p_ph_pt * page_scale > avail_h:
+                            page_scale = avail_h / p_ph_pt
+                        if p_pw_pt * page_scale > page_disp_w:
+                            page_scale = min(page_scale, page_disp_w / p_pw_pt)
+                        pix = p.get_pixmap(matrix=fitz.Matrix(page_scale, page_scale))
+                        pimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+                        pimg = self._add_page_border(pimg)
+                        shown.append((idx, pimg, pimg.width()))
+                        idx += 1
+
+                shown_ids = [i for i, _, _ in shown]
+                if self.current_page not in shown_ids:
+                    # 선택된 페이지가 화면에서 벗어났으면(리사이즈 등) 줄의 시작 페이지로 선택을 되돌림
+                    self.current_page = self._row_anchor
+
+                slots = [(idx, im, w, im.height()) for idx, im, w in shown]
+                segment_starts = [s for s, _ in segments]
+                img, self._page_regions = self._composite_row(
+                    slots, vw, vh, margin, gap, left_align=True,
+                    segment_starts=segment_starts, counts_per_segment=seg_counts,
+                )
+
+        if img is None:
+            return
+
+        # ---- 링크 영역 + 검색 하이라이트 좌표 계산 ----
+        # 이미 계산해둔 _page_regions(페이지별 x 오프셋 + 화면에 표시된 폭)에서 "그 페이지에 실제로
+        # 쓰인 배율"을 역산(표시폭 ÷ 원래 페이지 폭)하면, Single/Two/Wide 어느 모드든, 심지어 Wide
+        # 모드에서 페이지마다 배율이 살짝 다르게 안전보정된 경우까지 전부 같은 방식으로 처리할 수 있다.
+        # 세로 시작 위치(y 오프셋)만 모드에 따라 다르다: 확대 상태이거나 Single 모드면 페이지 이미지가
+        # 캔버스 전체를 차지해 0, Two/Wide는 _composite_row가 위쪽에 margin(9)만큼 여백을 두고 그린다.
+        y_off = 0 if (self.zoom > MIN_ZOOM or self.view_mode == "single") else 9
+        self._link_regions_px = []
+        search_highlight_px = None
+        for page_idx, x_off, disp_w in self._page_regions:
+            page_rect_w = self.doc[page_idx].rect.width
+            if page_rect_w <= 0:
+                continue
+            s = disp_w / page_rect_w
+            for (lx0, ly0, lx1, ly1), kind, target in self._get_page_links(page_idx):
+                self._link_regions_px.append((
+                    QRectF(x_off + lx0 * s, y_off + ly0 * s, (lx1 - lx0) * s, (ly1 - ly0) * s),
+                    kind, target, page_idx,
+                ))
+            if self._current_search_match is not None and self._current_search_match[0] == page_idx:
+                r = self._current_search_match[1]
+                search_highlight_px = QRectF(
+                    x_off + r.x0 * s, y_off + r.y0 * s, (r.x1 - r.x0) * s, (r.y1 - r.y0) * s
+                )
+
+        self.page_area.label.set_selectable_words(text_words_px or [])
+        self.page_area.label.set_link_regions(self._link_regions_px)
+        self.page_area.label.set_search_highlight(search_highlight_px)
+        self.page_area.set_image(img)
+
+        zoom_pct = round(self.zoom * 100)
+        if self.view_mode in ("two", "wide") and not self.selected_pages:
+            self.status_label.setText(
+                f"{self.current_page + 1} / {len(self.doc)}쪽 · {zoom_pct}% — 페이지를 클릭하면 선택되어 인쇄할 수 있습니다"
+            )
+        elif len(self.selected_pages) > 1:
+            self.status_label.setText(
+                f"{len(self.selected_pages)}쪽 선택됨 · {zoom_pct}% — Enter를 누르면 선택된 페이지가 모두 인쇄됩니다"
+            )
+        else:
+            display_page = next(iter(self.selected_pages)) if self.selected_pages else self.current_page
+            self.status_label.setText(
+                f"{display_page + 1} / {len(self.doc)}쪽 · {zoom_pct}% — Enter를 누르면 현재 페이지가 인쇄됩니다"
+            )
+        self._sync_progress_bar()
+
+    def _sync_progress_bar(self):
+        """오른쪽 진행 표시줄을 현재 문서/쪽 상태와 맞춘다 (프로그램에 의한 갱신이라 신호는 잠시 막음)."""
+        self.page_progress_bar.blockSignals(True)
+        if not self.doc or len(self.doc) <= 1:
+            self.page_progress_bar.setRange(0, 0)
+            self.page_progress_bar.setEnabled(False)
+        else:
+            self.page_progress_bar.setRange(1, len(self.doc))
+            self.page_progress_bar.setPageStep(1)
+            self.page_progress_bar.setValue(self.current_page + 1)
+            self.page_progress_bar.setEnabled(True)
+        self.page_progress_bar.blockSignals(False)
+
+    def on_progress_bar_changed(self, value: int):
+        # 사용자가 오른쪽 진행 표시줄을 드래그/클릭했을 때 — 해당 쪽으로 바로 이동
+        self._navigate_to(value - 1)
+
+    def on_page_click(self, x: int, y: int, ctrl_held: bool = False):
+        # 링크 영역이 최우선 — 어느 모드에서든 링크를 클릭했으면 그걸 먼저 처리하고,
+        # 페이지 선택 등 나머지 클릭 동작은 하지 않는다.
+        if self._handle_link_click(x, y):
+            return
+        # Two/Wide 모드에서 클릭한 위치가 어느 페이지인지 찾아 선택한다.
+        # - 일반 클릭: 그 페이지만 단독 선택(이미 그 페이지 하나만 선택되어 있었다면 해제/토글)
+        # - Ctrl+클릭(Wide 모드에서만): 기존 선택은 유지한 채 그 페이지를 추가/제외(다중 선택)
+        # Single 모드는 선택 개념이 없어서 클릭이 아무 동작도 하지 않는다.
+        if self.view_mode == "single":
+            return
+        for page_idx, x_start, width in self._page_regions:
+            if x_start <= x <= x_start + width:
+                if ctrl_held and self.view_mode == "wide":
+                    if page_idx in self.selected_pages:
+                        self.selected_pages.discard(page_idx)
+                    else:
+                        self.selected_pages.add(page_idx)
+                else:
+                    if self.selected_pages == {page_idx}:
+                        self.selected_pages = set()  # 단독 선택된 페이지를 다시 클릭 -> 전체 해제
+                    else:
+                        self.selected_pages = {page_idx}
+                        self.current_page = page_idx
+                self.render_current_page()
+                return
+
+    def _page_step(self) -> int:
+        """이전/다음(또는 휠 스크롤) 한 번에 몇 쪽씩 넘길지.
+        Wide 모드는 항상 고정 장수(_wide_pages_per_row)만큼 넘겨야 묶음 경계가 안 흔들리고,
+        그 외(Two 등)는 방금 실제로 화면에 그려진 장수를 기준으로 한다."""
+        if self.view_mode == "wide":
+            return self._wide_pages_per_row()
+        return len(self._page_regions) if len(self._page_regions) > 1 else 1
+
+    def prev_page(self):
+        self.jump_by(-self._page_step())
+
+    def next_page(self):
+        self.jump_by(self._page_step())
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Left, Qt.Key_PageUp):
+            self.prev_page()
+        elif event.key() in (Qt.Key_Right, Qt.Key_PageDown):
+            self.next_page()
+        elif event.key() == Qt.Key_Home:
+            self._navigate_to(0)
+        elif event.key() == Qt.Key_End:
+            if self.doc:
+                self._navigate_to(len(self.doc) - 1)
+        elif event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self.print_current_page()
+        elif event.key() == Qt.Key_Escape and self.view_mode == "wide":
+            self.set_view_mode(self._pre_wide_mode)
+        else:
+            super().keyPressEvent(event)
+
+    def closeEvent(self, event):
+        if not self._confirm_discard_changes():
+            event.ignore()
+            return
+
+        # 지금 모드가 single/two면, 그 시점의 창 크기를 그 모드의 최신 기억값으로 반영
+        if self.view_mode in ("single", "two"):
+            self._mode_geometry[self.view_mode] = QRect(self.normalGeometry())
+
+        # 다음 실행 때 시작할 모드 — Wide는 모니터 상황에 따라 매번 새로 계산해야 하므로
+        # 저장 대상에서 제외하고, Wide로 들어가기 직전에 있던 모드를 대신 저장한다
+        mode_to_save = self.view_mode if self.view_mode != "wide" else self._pre_wide_mode
+        self.settings.setValue("view_mode", mode_to_save)
+
+        if self._mode_geometry.get("single") is not None:
+            self.settings.setValue("single_geometry", self._mode_geometry["single"])
+        if self._mode_geometry.get("two") is not None:
+            self.settings.setValue("two_geometry", self._mode_geometry["two"])
+
+        self.settings.setValue("window_geometry", self.saveGeometry())
+        super().closeEvent(event)
+
+    def print_current_page(self):
+        if not self.doc:
+            return
+        if self.page_input.hasFocus():
+            # 쪽 번호 입력칸에서의 Enter는 이동 전용 — 만약을 위한 이중 안전장치
+            return
+        if self.view_mode in ("two", "wide") and not self.selected_pages:
+            # Two/Wide 모드에서는 페이지를 클릭으로 선택하기 전까지 Enter가 아무 동작도 하지 않는다
+            return
+
+        # 선택된 페이지들을(여러 장이면 쪽 순서대로) 전부 인쇄. 선택된 게 없으면(Single 모드)
+        # 지금 보고 있는 한 장만 인쇄한다.
+        pages_to_print = sorted(self.selected_pages) if self.selected_pages else [self.current_page]
+
+        from PyQt5.QtGui import QPainter
+        from PyQt5.QtPrintSupport import QPrinter
+
+        printer = QPrinter(QPrinter.HighResolution)
+        # 인쇄 대화상자(Ctrl+P)에서 마지막으로 선택했던 프린터가 있으면 그걸 그대로 이어서 사용
+        preferred_printer = self.settings.value("preferred_printer", None)
+        if preferred_printer:
+            printer.setPrinterName(preferred_printer)
+        # 프린터 대기열에 표시되는 인쇄 작업 이름을 실제 파일명으로 지정 (기본값 "document1" 방지)
+        doc_name = os.path.basename(self.current_file_path) if self.current_file_path else APP_TITLE
+        printer.setDocName(doc_name)
+
+        painter = QPainter(printer)
+        page_rect = QRect(painter.viewport())  # 물리적 한 면의 전체 영역 (기준값으로 한 번만 저장)
+        # Ctrl+P 대화상자에서 마지막으로 설정했던 "페이지 번호" 옵션이 있으면 그대로 이어서 적용
+        pn = self._read_page_number_settings()
+
+        # 인쇄 진행바: Ctrl+P 인쇄와 똑같이, 실제로 시간이 좀 걸릴 때만(0.7초 넘어가면) 저절로
+        # 나타난다. 이전엔 이 즉시인쇄 경로에 진행 표시가 전혀 없어서, 화면이 잠깐 멈춘 것처럼
+        # 보이고 뭐가 되고 있는지 알 수 없다는 문제가 있었다.
+        progress = QProgressDialog("인쇄 준비 중...", "취소", 0, len(pages_to_print), self)
+        progress.setWindowTitle("인쇄")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(700)
+        progress.setValue(0)
+
+        for i, page_idx in enumerate(pages_to_print):
+            progress.setLabelText(f"{i + 1} / {len(pages_to_print)}쪽 인쇄 중...")
+            progress.setValue(i)
+            QApplication.processEvents()
+            if progress.wasCanceled():
+                painter.end()
+                self.status_label.setText("인쇄가 취소되었습니다")
+                return
+            self._draw_page_in_rect(painter, page_rect, page_idx + 1, **pn)  # 1-index로 변환
+            if i < len(pages_to_print) - 1:
+                printer.newPage()
+        painter.end()
+        progress.setValue(len(pages_to_print))
+
+        if len(pages_to_print) == 1:
+            self.status_label.setText(f"{pages_to_print[0] + 1}쪽 인쇄 완료")
+        else:
+            page_list_str = ", ".join(str(p + 1) for p in pages_to_print)
+            self.status_label.setText(f"{len(pages_to_print)}쪽 인쇄 완료 ({page_list_str})")
+
+    def open_print_dialog(self):
+        if not self.doc:
+            return
+        dialog = PrintOptionsDialog(self, len(self.doc), self.current_page + 1)
+        if dialog.exec_() == QDialog.Accepted:
+            self._execute_print(dialog)
+
+    def open_image_export_dialog(self):
+        if not self.doc:
+            return
+        dialog = ImageExportDialog(
+            self, len(self.doc), self.current_page + 1, bool(self.selected_pages)
+        )
+        if dialog.exec_() == QDialog.Accepted:
+            self._execute_image_export(dialog)
+
+    def _execute_image_export(self, dialog: "ImageExportDialog"):
+        selected_1indexed = [p + 1 for p in self.selected_pages]
+        pages = dialog.get_page_list(self.current_page + 1, selected_1indexed)
+        if not pages:
+            return
+
+        start_dir = self.settings.value("image_export_dir", "") or (
+            os.path.dirname(self.current_file_path) if self.current_file_path else ""
+        )
+        picked_dir = QFileDialog.getExistingDirectory(self, "이미지 저장 위치 선택", start_dir)
+        if not picked_dir:
+            return
+        self.settings.setValue("image_export_dir", picked_dir)
+
+        fmt = dialog.get_format()
+        scale = dialog.get_dpi() / 72.0  # PDF의 1pt = 1/72인치라서 DPI/72가 곧 렌더링 배율
+        base_name = (
+            os.path.splitext(os.path.basename(self.current_file_path))[0]
+            if self.current_file_path else "제목없음"
+        )
+        # 이미지가 여러 장 쏟아져서 고른 폴더를 어지럽히지 않도록, 그 안에 문서 이름으로
+        # 하위 폴더를 만들고 그 안에 저장한다. 같은 이름의 폴더가 이미 있으면 뒤에 (2), (3)…을
+        # 붙여서 예전에 뽑아둔 결과와 안 섞이게 한다.
+        out_dir = os.path.join(picked_dir, base_name)
+        suffix = 2
+        while os.path.exists(out_dir):
+            out_dir = os.path.join(picked_dir, f"{base_name} ({suffix})")
+            suffix += 1
+        os.makedirs(out_dir, exist_ok=True)
+        # 파일명 자릿수는 전체 쪽수 기준으로 맞춰서(예: 007.png), 탐색기에서 봤을 때
+        # 1, 10, 100 순서가 아니라 001, 010, 100처럼 보기 좋은 순서로 정렬되게 한다.
+        digits = max(3, len(str(len(self.doc))))
+        targets = [
+            (page_num, os.path.join(out_dir, f"{base_name}_{page_num:0{digits}d}.{fmt}"))
+            for page_num in pages
+        ]
+
+        # 같은 이름의 파일이 이미 있으면 조용히 덮어쓰지 않고 먼저 물어본다
+        existing = [path for _n, path in targets if os.path.exists(path)]
+        if existing:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Question)
+            box.setWindowTitle("이미지로 내보내기")
+            box.setText(f"저장 폴더에 같은 이름의 파일이 {len(existing)}개 이미 있습니다.\n덮어쓸까요?")
+            yes_btn = box.addButton("덮어쓰기", QMessageBox.YesRole)
+            no_btn = box.addButton("취소", QMessageBox.NoRole)
+            box.setDefaultButton(no_btn)  # 기존 파일을 잃는 동작이라 기본 선택은 안전한 쪽(취소)
+            box.exec_()
+            if box.clickedButton() is not yes_btn:
+                return
+
+        progress = QProgressDialog("이미지로 저장하는 중...", "취소", 0, len(targets), self)
+        progress.setWindowTitle("이미지로 내보내기")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(400)
+
+        saved = 0
+        failed = []
+        for i, (page_num, out_path) in enumerate(targets):
+            progress.setLabelText(f"{i + 1} / {len(targets)}쪽 저장 중...")
+            progress.setValue(i)
+            QApplication.processEvents()
+            if progress.wasCanceled():
+                break
+            try:
+                pix = self.doc[page_num - 1].get_pixmap(matrix=fitz.Matrix(scale, scale), alpha=False)
+                if fmt == "png":
+                    data = pix.tobytes("png")
+                else:
+                    try:
+                        data = pix.tobytes("jpg", jpg_quality=90)
+                    except TypeError:  # jpg_quality 인자가 없는 오래된 PyMuPDF
+                        data = pix.tobytes("jpg")
+                # pix.save(경로) 대신 파이썬으로 직접 써서, 한글·특수문자 경로에서도 안전하게 저장한다
+                with open(out_path, "wb") as f:
+                    f.write(data)
+                saved += 1
+            except Exception:
+                failed.append(page_num)
+            finally:
+                pix = None  # 고해상도 이미지가 다음 쪽으로 넘어가기 전에 메모리에서 바로 풀리도록
+        progress.setValue(len(targets))
+
+        if saved == 0:
+            self.status_label.setText("이미지 내보내기가 취소되었습니다" if not failed else "이미지 저장에 실패했습니다")
+            return
+        msg = f"{saved}개 쪽을 이미지로 저장했습니다 ({out_dir})"
+        if failed:
+            msg += f" — 실패: {', '.join(str(p) for p in failed)}쪽"
+        self.status_label.setText(msg)
+
+    def _get_page_words(self, page_idx: int):
+        """해당 페이지의 단어별 (x0,y0,x1,y1,text,block_no,line_no)를 PDF pt 좌표로 반환(캐시됨).
+        block_no/line_no는 PyMuPDF가 매긴 읽는 순서 정보라서, 나중에 텍스트를 이어붙일 때
+        줄바꿈을 넣을지 판단하는 데 쓴다."""
+        if page_idx in self._word_cache:
+            return self._word_cache[page_idx]
+        words = []
+        try:
+            for w in self.doc[page_idx].get_text("words"):
+                x0, y0, x1, y1, text, block_no, line_no = w[0], w[1], w[2], w[3], w[4], w[5], w[6]
+                words.append((x0, y0, x1, y1, text, block_no, line_no))
+        except Exception:
+            words = []
+        self._word_cache[page_idx] = words
+        # 텍스트 선택은 지금 보고 있는 쪽 근처에서만 쓰이므로 캐시를 많이 들고 있을 필요가
+        # 없다. 상한을 안 두면 900쪽짜리 문서를 훑을 때 수십 MB까지 계속 쌓이므로,
+        # 넘치면 가장 먼저 넣은 것부터 버린다(파이썬 dict는 삽입 순서를 유지한다).
+        while len(self._word_cache) > self._word_cache_limit:
+            self._word_cache.pop(next(iter(self._word_cache)))
+        return words
+
+    def _get_page_links(self, page_idx: int):
+        """해당 페이지의 링크 목록을 [((x0,y0,x1,y1), kind, target), ...]로 반환(PDF pt 좌표, 캐시됨).
+        kind는 "goto"(문서 내 다른 페이지로 이동, target=0-index 페이지 번호) 또는
+        "uri"(외부 링크, target=URL 문자열)."""
+        if page_idx in self._link_cache:
+            return self._link_cache[page_idx]
+        links = []
+        try:
+            for l in self.doc[page_idx].get_links():
+                rect = l.get("from")
+                if rect is None:
+                    continue
+                kind = l.get("kind")
+                if kind == fitz.LINK_GOTO:
+                    target_page = l.get("page")
+                    if target_page is not None and target_page >= 0:
+                        links.append(((rect.x0, rect.y0, rect.x1, rect.y1), "goto", target_page))
+                elif kind == fitz.LINK_URI:
+                    uri = l.get("uri")
+                    if uri:
+                        links.append(((rect.x0, rect.y0, rect.x1, rect.y1), "uri", uri))
+        except Exception:
+            links = []
+        self._link_cache[page_idx] = links
+        while len(self._link_cache) > self._word_cache_limit:  # 같은 한도(최근 페이지 위주)를 재사용
+            self._link_cache.pop(next(iter(self._link_cache)))
+        return links
+
+    def _handle_link_click(self, x: int, y: int) -> bool:
+        """(x,y) 지점이 지금 화면에 그려진 링크 영역 위라면 그 링크를 실행한다.
+        내부 링크(goto)는 그 페이지로 이동, 외부 링크(uri)는 기본 브라우저로 연다.
+        실제로 처리한 링크가 있으면 True, 없으면 False."""
+        pos = QPointF(x, y)
+        for rect, kind, target, _page_idx in self._link_regions_px:
+            if rect.contains(pos):
+                if kind == "goto":
+                    self._navigate_to(target)
+                elif kind == "uri":
+                    QDesktopServices.openUrl(QUrl(target))
+                return True
+        return False
+
+    def _render_page_image(self, page_num_1indexed: int, scale: float = 3.0) -> QImage:
+        page = self.doc[page_num_1indexed - 1]
+        pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
+        return QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
+
+    def _read_page_number_settings(self) -> dict:
+        """Ctrl+P 대화상자에서 마지막으로 저장해둔 페이지 번호 설정을 읽어온다.
+        (Enter 즉시인쇄에서도 같은 설정을 그대로 이어서 쓰기 위함)"""
+        return {
+            "show_number": self.settings.value("page_number_enabled", False, type=bool),
+            "number_position": self.settings.value("page_number_position", "bottom_center"),
+            "number_format": self.settings.value("page_number_format", "number"),
+            "font_family": self.settings.value("page_number_font_family", "맑은 고딕"),
+            "font_size_pt": self.settings.value("page_number_font_size", 12, type=int),
+            "margin_pt": self.settings.value("page_number_margin", 12, type=int),
+        }
+
+    def _draw_page_in_rect(
+        self, painter, target_rect: QRect, page_num_1indexed: int,
+        show_number: bool = False, number_position: str = "bottom_center",
+        number_format: str = "number", font_family: str = "맑은 고딕",
+        font_size_pt: float = 12, margin_pt: float = 12,
+    ):
+        """페이지 하나를 target_rect 안에 비율 유지한 채 가운데 맞춰 그린다.
+        원본 PDF는 건드리지 않고, show_number가 True면 실제로 그려진 페이지 이미지 위에만
+        지정한 서식/글꼴/크기/여백으로 페이지 번호를 덧씌워 그린다."""
+        img = self._render_page_image(page_num_1indexed)
+        scaled_size = img.size()
+        scaled_size.scale(target_rect.size(), Qt.KeepAspectRatio)
+        x_off = target_rect.x() + (target_rect.width() - scaled_size.width()) // 2
+        y_off = target_rect.y() + (target_rect.height() - scaled_size.height()) // 2
+        painter.save()
+        painter.setViewport(x_off, y_off, scaled_size.width(), scaled_size.height())
+        painter.setWindow(img.rect())
+        painter.drawImage(0, 0, img)
+        painter.restore()
+        if show_number:
+            page = self.doc[page_num_1indexed - 1]
+            page_height_pt = page.rect.height
+            page_rect = QRect(x_off, y_off, scaled_size.width(), scaled_size.height())
+            px_per_pt = (scaled_size.height() / page_height_pt) if page_height_pt else 1.0
+            text = _format_page_number(number_format, page_num_1indexed, len(self.doc))
+            _draw_page_number_overlay(
+                painter, page_rect, text, number_position,
+                font_family, font_size_pt, margin_pt, px_per_pt,
+            )
+
+    def _execute_print(self, dialog: "PrintOptionsDialog"):
+        printer_name = dialog.get_printer_name()
+        if not printer_name:
+            QMessageBox.warning(self, "인쇄", "사용 가능한 프린터가 없습니다.")
+            return
+
+        pages = dialog.get_page_list()  # 1부터 시작하는 페이지 번호 목록
+        if not pages:
+            return
+
+        # 이번에 고른 프린터를 기억해둬서, 이후 Enter 즉시인쇄도 이 프린터를 계속 쓰도록 함
+        self.settings.setValue("preferred_printer", printer_name)
+        # 페이지 번호 옵션(서식/글꼴/크기/여백 포함)도 함께 기억해서, Enter 즉시인쇄에서도 이어서 적용되도록 함
+        pn = {
+            "show_number": dialog.get_page_number_enabled(),
+            "number_position": dialog.get_page_number_position(),
+            "number_format": dialog.get_page_number_format(),
+            "font_family": dialog.get_page_number_font_family(),
+            "font_size_pt": dialog.get_page_number_font_size(),
+            "margin_pt": dialog.get_page_number_margin(),
+        }
+        self.settings.setValue("page_number_enabled", pn["show_number"])
+        self.settings.setValue("page_number_position", pn["number_position"])
+        self.settings.setValue("page_number_format", pn["number_format"])
+        self.settings.setValue("page_number_font_family", pn["font_family"])
+        self.settings.setValue("page_number_font_size", pn["font_size_pt"])
+        self.settings.setValue("page_number_margin", pn["margin_pt"])
+
+        # [용지/트레이 설정]을 거쳤다면 그 QPrinter를 그대로 쓴다. (setPrinterName을 다시 부르면 일부
+        # 드라이버에서 방금 정한 용지/트레이 설정이 기본값으로 초기화되므로 부르지 않는다)
+        printer = dialog.get_configured_printer()
+        if printer is None:
+            printer = QPrinter(QPrinter.HighResolution)
+            printer.setPrinterName(printer_name)
+        printer.setOrientation(dialog.get_orientation())
+        # 프린터 대기열/스풀러에 표시되는 인쇄 작업 이름을 실제 파일명으로 지정.
+        # 지정하지 않으면 Qt가 기본값으로 "document1" 같은 걸 써버려서, 여러 파일을
+        # 인쇄할 때 대기열에서 어떤 게 어떤 파일인지 구분이 안 되는 문제가 있었다.
+        doc_name = os.path.basename(self.current_file_path) if self.current_file_path else APP_TITLE
+        printer.setDocName(doc_name)
+        try:
+            printer.setCopyCount(dialog.get_copies())
+        except Exception:
+            pass  # 일부 프린터/드라이버가 부수 지정을 지원하지 않으면 무시됨(항상 1부만 인쇄)
+        try:
+            printer.setDuplex(dialog.get_duplex_mode())
+        except Exception:
+            pass  # 프린터/드라이버가 양면 인쇄를 지원하지 않으면 무시됨
+
+        painter = QPainter(printer)
+        page_rect = QRect(painter.viewport())  # 물리적 한 면의 전체 영역 (기준값으로 한 번만 저장)
+        two_up = dialog.get_two_up()
+
+        # 인쇄 진행바: 실제로 어느 정도 시간이 걸릴 때만(0.7초 넘게 걸리면) 저절로 나타난다.
+        # 페이지 수가 아니라 '실제 걸린 시간' 기준으로 판단하므로, 몇 쪽 안 되지만 고해상도라
+        # 오래 걸리는 경우에도 잘 동작한다. 진행바의 취소 버튼으로 중간에 멈출 수도 있다.
+        total_steps = ((len(pages) + 1) // 2) if two_up else len(pages)
+        progress = QProgressDialog("인쇄 준비 중...", "취소", 0, total_steps, self)
+        progress.setWindowTitle("인쇄")
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(700)
+        progress.setValue(0)
+        cancelled = False
+
+        if two_up:
+            gap = max(1, page_rect.width() // 50)
+            half_w = (page_rect.width() - gap) // 2
+            left_rect = QRect(page_rect.x(), page_rect.y(), half_w, page_rect.height())
+            right_rect = QRect(page_rect.x() + half_w + gap, page_rect.y(), half_w, page_rect.height())
+
+            pairs = [pages[i:i + 2] for i in range(0, len(pages), 2)]
+            for i, pair in enumerate(pairs):
+                progress.setLabelText(f"{i + 1} / {len(pairs)}면 인쇄 중...")
+                progress.setValue(i)
+                QApplication.processEvents()
+                if progress.wasCanceled():
+                    cancelled = True
+                    break
+                self._draw_page_in_rect(painter, left_rect, pair[0], **pn)
+                if len(pair) == 2:
+                    self._draw_page_in_rect(painter, right_rect, pair[1], **pn)
+                if i < len(pairs) - 1:
+                    printer.newPage()
+        else:
+            for i, page_num in enumerate(pages):
+                progress.setLabelText(f"{i + 1} / {len(pages)}쪽 인쇄 중...")
+                progress.setValue(i)
+                QApplication.processEvents()
+                if progress.wasCanceled():
+                    cancelled = True
+                    break
+                self._draw_page_in_rect(painter, page_rect, page_num, **pn)
+                if i < len(pages) - 1:
+                    printer.newPage()
+
+        progress.setValue(total_steps)
+        painter.end()
+        if cancelled:
+            self.status_label.setText("인쇄가 취소되었습니다")
+        else:
+            self.status_label.setText(f"{len(pages)}쪽 인쇄 완료 ({printer_name})")
+
+
+def _rounded_rect_path(x, y, w, h, r):
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(x, y, w, h), r, r)
+    return path
+
+
+def _rounded_page_path(x, y, w, h, fold, radius):
+    path = QPainterPath()
+    path.moveTo(x + radius, y)
+    path.lineTo(x + w - fold, y)
+    path.lineTo(x + w, y + fold)
+    path.lineTo(x + w, y + h - radius)
+    path.quadTo(x + w, y + h, x + w - radius, y + h)
+    path.lineTo(x + radius, y + h)
+    path.quadTo(x, y + h, x, y + h - radius)
+    path.lineTo(x, y + radius)
+    path.quadTo(x, y, x + radius, y)
+    path.closeSubpath()
+    return path
+
+
+def _directional_shadow(painter, path_fn, x, y, w, h, layers, max_grow, base_alpha):
+    """그림자를 오른쪽(3시)·아래쪽(6시) 방향으로만 번지게 한다. 좌상단 위치는 그대로 두고
+    폭/높이만 늘려서 오른쪽·아래쪽 가장자리만 확장하므로, 위·왼쪽에는 그림자가 생기지 않는다."""
+    for i in range(layers, 0, -1):
+        t = i / layers
+        grow = max_grow * t
+        alpha = int(base_alpha * (1 - t)) + 3
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(0, 0, 0, alpha))
+        painter.drawPath(path_fn(x, y, w + grow, h + grow))
+
+
+def _draw_logo_page(painter, x, y, w, h, fold, radius, top_color, bottom_color, fold_color):
+    grad = QLinearGradient(x, y, x, y + h)
+    grad.setColorAt(0, QColor(top_color))
+    grad.setColorAt(1, QColor(bottom_color))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QBrush(grad))
+    painter.drawPath(_rounded_page_path(x, y, w, h, fold, radius))
+
+    painter.setBrush(QColor(fold_color))
+    painter.drawPolygon(QPolygon([
+        QPoint(int(x + w - fold), int(y)),
+        QPoint(int(x + w), int(y + fold)),
+        QPoint(int(x + w - fold), int(y + fold)),
+    ]))
+
+    # 상단 은은한 광택
+    hl = QLinearGradient(x, y, x, y + h * 0.35)
+    hl.setColorAt(0, QColor(255, 255, 255, 90))
+    hl.setColorAt(1, QColor(255, 255, 255, 0))
+    painter.setBrush(QBrush(hl))
+    painter.setClipPath(_rounded_page_path(x, y, w, h, fold, radius))
+    painter.drawRect(int(x), int(y), int(w), int(h * 0.4))
+    painter.setClipping(False)
+
+
+def _logo_content_lines(painter, x, y, w, color, ratios, gap=20, h=8):
+    painter.setBrush(QColor(color))
+    for i, r in enumerate(ratios):
+        painter.drawRoundedRect(int(x), int(y + i * gap), int(w * r), h, h // 2, h // 2)
+
+
+def build_splash_pixmap() -> QPixmap:
+    """
+    스플래시 카드 로고를 만든다.
+    스크립트와 같은 폴더(또는 exe와 같이 번들된)에 logo.png 파일이 있으면, 별도 가공 없이
+    파일에 있는 그대로 사용한다(크롭·리사이즈 등 아무 처리도 하지 않음 — 실제로 보여줄
+    모습은 logo.png 자체에서 온전히 결정됨). 파일이 없으면 아래의 도형 기반 로고로
+    자동 대체된다 — 파일을 아직 안 올려두셨어도 항상 정상 동작.
+    """
+    external_path = resource_path(LOGO_PNG_FILENAME)
+    if os.path.isfile(external_path):
+        external_pix = QPixmap(external_path)
+        if not external_pix.isNull():
+            return external_pix
+
+    return _build_vector_splash_pixmap()
+
+
+def _autocrop_transparent(pix: QPixmap) -> QPixmap:
+    """이미지 가장자리의 투명한 여백을 잘라내고, 실제로 보이는 그림 영역만 남긴다."""
+    img = pix.toImage().convertToFormat(QImage.Format_ARGB32)
+    w, h = img.width(), img.height()
+    left, top, right, bottom = w, h, -1, -1
+    for y in range(h):
+        row_has_content = False
+        for x in range(w):
+            if (img.pixel(x, y) >> 24) & 0xFF:  # 알파 채널
+                row_has_content = True
+                if x < left:
+                    left = x
+                if x > right:
+                    right = x
+        if row_has_content:
+            if y < top:
+                top = y
+            bottom = y
+    if right < left or bottom < top:
+        return pix  # 완전히 투명한 이미지면 원본 그대로
+    return pix.copy(left, top, right - left + 1, bottom - top + 1)
+
+
+def _compose_logo_with_backdrop(
+    logo_pix: QPixmap,
+    padding: int = 10,
+    corner_radius: int = 16,
+) -> QPixmap:
+    """로고 이미지를 녹색 오로라 느낌의 그라디언트 카드 위에 올려서, 어떤 바탕화면 위에서도
+    잘 보이도록 만든다. 이미지 가장자리의 투명한 여백을 먼저 잘라낸 뒤, 실제 그림
+    경계에 맞춰 최소한의 패딩만 두고 카드를 씌운다."""
+    logo_pix = _autocrop_transparent(logo_pix)
+    card_w = logo_pix.width() + padding * 2
+    card_h = logo_pix.height() + padding * 2
+    shadow_margin = 30  # 카드 바깥 그림자가 번질 여유 공간(투명)
+    total_w = card_w + shadow_margin * 2
+    total_h = card_h + shadow_margin * 2
+
+    pix = QPixmap(total_w, total_h)
+    pix.fill(Qt.transparent)
+
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+
+    def card_path_fn(x, y, w, h):
+        return _rounded_rect_path(x, y, w, h, corner_radius)
+
+    # 카드 전체 그림자 (오른쪽·아래쪽으로만 — 다른 로고 요소들과 통일된 스타일)
+    _directional_shadow(painter, card_path_fn, shadow_margin, shadow_margin, card_w, card_h,
+                         layers=10, max_grow=20, base_alpha=45)
+
+    # 발랄하고 귀여운 느낌의 밝은 블루 그라디언트 배경 (흰 글씨 대비도 유지)
+    glow = QLinearGradient(shadow_margin, shadow_margin, shadow_margin, shadow_margin + card_h)
+    glow.setColorAt(0.0, QColor("#6EC6FF"))
+    glow.setColorAt(1.0, QColor("#3B82F6"))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QBrush(glow))
+    painter.drawPath(card_path_fn(shadow_margin, shadow_margin, card_w, card_h))
+
+    # 로고를 카드 가운데에 얹기
+    painter.drawPixmap(shadow_margin + padding, shadow_margin + padding, logo_pix)
+
+    painter.end()
+    return pix
+
+
+def _build_vector_splash_pixmap() -> QPixmap:
+    """
+    겹쳐진 두 장의 문서를 담은, 화면 위에 떠 있는 듯한 카드 로고 (도형으로 직접 그림).
+    카드 바깥쪽 배경은 완전히 투명 — 프로그램 창(SplashCard)이 반투명 배경으로 띄워야
+    실제로 바탕화면 위에 뜬 것처럼 보인다(build_splash_pixmap 단독으로는 그냥 알파 채널이 있는
+    이미지일 뿐). 그림자는 오른쪽·아래쪽으로만 번지도록 해서 입체감을 준다.
+    텍스트는 전혀 쓰지 않으므로 폰트 엔진(첫 텍스트 렌더링 지연)과 무관하게 항상 즉시 그려진다.
+    """
+    card_w, card_h = 360, 220
+    margin = 40  # 카드 바깥 그림자가 번질 여유 공간(투명)
+    width, height = card_w + margin * 2, card_h + margin * 2
+
+    pix = QPixmap(width, height)
+    pix.fill(Qt.transparent)
+
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.Antialiasing)
+
+    card_x, card_y = margin, margin
+    card_r = 22
+
+    def card_path_fn(x, y, w, h):
+        return _rounded_rect_path(x, y, w, h, card_r)
+
+    # 카드 전체 그림자 (오른쪽·아래쪽으로만)
+    _directional_shadow(painter, card_path_fn, card_x, card_y, card_w, card_h,
+                         layers=10, max_grow=22, base_alpha=13)
+
+    # 카드 배경(방사형 그라디언트, 둥근 모서리)
+    rg = QRadialGradient(card_x + card_w / 2, card_y + card_h * 0.42, card_w * 0.8)
+    rg.setColorAt(0, QColor("#3D63A8"))
+    rg.setColorAt(1, QColor("#254A85"))
+    painter.setPen(Qt.NoPen)
+    painter.setBrush(QBrush(rg))
+    painter.drawPath(card_path_fn(card_x, card_y, card_w, card_h))
+
+    # 카드 안 문서 두 장 (각각 자체 그림자, 오른쪽·아래쪽으로만)
+    page_w, page_h = 118, 156
+    cx, cy = card_x + card_w // 2, card_y + card_h // 2
+    fold = 26
+    radius = 10
+
+    back_x, back_y = cx - page_w // 2 + 20, cy - page_h // 2 - 14
+    front_x, front_y = cx - page_w // 2 - 14, cy - page_h // 2 + 14
+
+    def page_path_fn(x, y, w, h):
+        return _rounded_page_path(x, y, w, h, fold, radius)
+
+    _directional_shadow(painter, page_path_fn, back_x, back_y, page_w, page_h,
+                         layers=5, max_grow=10, base_alpha=10)
+    _draw_logo_page(painter, back_x, back_y, page_w, page_h, fold, radius, "#E7ECF7", "#C9D6EE", "#AEC0E8")
+
+    _directional_shadow(painter, page_path_fn, front_x, front_y, page_w, page_h,
+                         layers=7, max_grow=14, base_alpha=14)
+    _draw_logo_page(painter, front_x, front_y, page_w, page_h, fold, radius, "#FFFFFF", "#EDF1FA", "#D3DEF2")
+
+    _logo_content_lines(painter, front_x + 18, front_y + 32, page_w - 36, "#8B9CC2", [1.0, 0.7, 1.0], gap=20, h=8)
+
+    painter.end()
+    return pix
+
+
+class SplashCard(QWidget):
+    """
+    로고 카드를 프레임 없는 창에 그려서 보여주는 스플래시.
+
+    Windows: 투명 배경 창(WA_TranslucentBackground)으로 띄워서, 실제 바탕화면 위에
+    카드가 떠 있는 것처럼 보이게 한다 (QSplashScreen은 불투명 배경이라 이 효과를 못 냄).
+
+    그 외 플랫폼(리눅스 등): 이 투명 효과는 데스크톱 컴포지팅이 켜져 있어야만 제대로
+    보이는데, 배포판/환경별로 편차가 커서 꺼져 있으면 카드 자체가 안 보이는 문제가
+    있었다. 로고 이미지 안에 이미 그림자가 그려져 있어서 굳이 "창"까지 투명할 필요는
+    없으므로, 이런 환경에서는 그냥 흰 배경으로 채운 평범한(불투명) 작은 창으로 띄운다
+    — 데스크톱에 떠 있는 느낌은 덜하지만, 로고와 그림자는 항상 그대로 보인다.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self._use_translucent = (sys.platform == "win32")
+        if self._use_translucent:
+            self.setAttribute(Qt.WA_TranslucentBackground)
+        self._pixmap = build_splash_pixmap()
+        self.setFixedSize(self._pixmap.size())
+        self._center_on_screen()
+
+    def _center_on_screen(self):
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        geo = screen.geometry()
+        x = geo.x() + (geo.width() - self.width()) // 2
+        y = geo.y() + (geo.height() - self.height()) // 2
+        self.move(x, y)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if not self._use_translucent:
+            painter.fillRect(self.rect(), QColor("white"))
+        painter.drawPixmap(0, 0, self._pixmap)
+
+
+def _install_crash_handler():
+    """PyInstaller로 묶은 창 모드 앱은 콘솔이 없어서, 처리되지 않은 예외가 나면
+    아무 설명 없이 조용히 죽어버린다(사용자 입장에서는 "오류를 뿜고 멈추는" 것처럼 보임).
+    여기서 대신 받아서 안내창을 띄우고, 가능하면 프로그램은 계속 쓸 수 있게 한다."""
+    def handle_exception(exc_type, exc_value, exc_tb):
+        if issubclass(exc_type, KeyboardInterrupt):
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
+            return
+        tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+        print(tb_text, file=sys.stderr)
+        try:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.critical(
+                None, "예상치 못한 오류가 발생했습니다",
+                f"{exc_value}\n\n"
+                "이 창을 닫아도 프로그램은 계속 실행됩니다. 같은 문제가 반복되면 방금 하던 작업을 알려주세요."
+            )
+        except Exception:
+            pass  # 메시지창 자체가 실패해도 최소한 콘솔/로그에는 남도록 여기서 조용히 넘어감
+    sys.excepthook = handle_exception
+
+
+def _apply_fixed_palette(app: QApplication):
+    """OS/데스크톱 테마(특히 리눅스의 GTK 테마, 다크 모드 등)에 따라 위젯 배경/글자색이
+    제멋대로 바뀌는 걸 막기 위해, 항상 같은 팔레트로 고정한다. 이 앱은 개별 위젯에
+    직접 스타일시트를 입혀둔 곳이 많은데, 그런 스타일이 없는 곳(기본 QLabel 글자색,
+    다이얼로그 배경 등)은 시스템 테마를 그대로 물려받다 보니, 밝은 배경에 밝은 글자가
+    겹쳐서 안 보이는 등 의도와 다르게 나타나는 문제가 있었다.
+    'Fusion' 스타일은 OS 네이티브 테마를 전혀 참조하지 않는 Qt 내장 스타일이라,
+    Windows에서 디자인한 색 그대로 어떤 OS에서도 동일하게 보장된다."""
+    app.setStyle("Fusion")
+    # QPalette()를 완전히 빈 채로 시작하면 Light/Dark/Midlight/Mid/Shadow 같은,
+    # 직접 안 건드린 역할들이 Qt 기본값으로 남아서 서로 안 어울리는 조합이 된다.
+    # 특히 Fusion 스타일은 "비활성화된 메뉴/버튼 글자"를 살짝 어긋난 두 색(그림자 색 +
+    # 실제 글자색)을 겹쳐 그리는 엠보싱 방식으로 표현하는데, 이 둘의 짝이 안 맞으면
+    # 그림자만 보이고 정작 글자는 안 보이는 것처럼 나타난다. 기준색 하나로 QPalette를
+    # 만들면 Qt가 나머지 역할들을 그 기준색에서 논리적으로 파생시켜주므로 이 문제가 없다.
+    palette = QPalette(QColor(240, 240, 240))
+    palette.setColor(QPalette.Window, QColor(240, 240, 240))
+    palette.setColor(QPalette.WindowText, QColor(30, 30, 30))
+    palette.setColor(QPalette.Base, QColor(255, 255, 255))
+    palette.setColor(QPalette.AlternateBase, QColor(245, 245, 245))
+    palette.setColor(QPalette.ToolTipBase, QColor(255, 255, 225))
+    palette.setColor(QPalette.ToolTipText, QColor(30, 30, 30))
+    palette.setColor(QPalette.Text, QColor(30, 30, 30))
+    palette.setColor(QPalette.Button, QColor(240, 240, 240))
+    palette.setColor(QPalette.ButtonText, QColor(30, 30, 30))
+    palette.setColor(QPalette.BrightText, QColor(255, 0, 0))
+    palette.setColor(QPalette.Link, QColor(42, 130, 218))
+    palette.setColor(QPalette.Highlight, QColor(51, 144, 255))
+    palette.setColor(QPalette.HighlightedText, QColor(255, 255, 255))
+    palette.setColor(QPalette.Disabled, QPalette.Text, QColor(150, 150, 150))
+    palette.setColor(QPalette.Disabled, QPalette.WindowText, QColor(150, 150, 150))
+    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(150, 150, 150))
+    app.setPalette(palette)
+
+
+def main():
+    _install_crash_handler()
+    app = QApplication(sys.argv)
+    _apply_fixed_palette(app)
+
+    # 첫 텍스트 렌더링이 특정 Windows PC에서 유독 느렸던 것(보안 프로그램의 폰트 파일
+    # 검사로 추정)을 우회하려고, 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을
+    # 줄인다. SplashCard 자체가 플랫폼에 따라 투명/불투명을 알아서 선택하므로 항상
+    # 띄워도 안전하다.
+    splash = SplashCard()
+    splash.show()
+    splash_shown_at = time.time()
+    app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
+
+    win = PDFClickPrinter()
+    win.show()
+
+    # 스플래시 최소 표시 시간에는 사실 두 가지 목적이 섞여 있다:
+    #  1) 리눅스 등 컴포지터가 실제로 한 프레임을 그릴 시간을 벌어주는 것(기술적 안전장치,
+    #     사실 0.2~0.3초면 충분함)
+    #  2) 로고를 잠깐 보여주는 것 자체(순전히 디자인/브랜딩 취향의 문제)
+    # 이 둘을 하나의 값으로 묶어두면 플랫폼마다 원하는 노출 시간이 달라졌을 때 불편하므로,
+    # 플랫폼별로 따로 값을 둔다. (지금은 둘 다 1.0초로 같지만, 필요해지면 바로 나눠서
+    # 조정할 수 있다.)
+    SPLASH_SECONDS_BY_PLATFORM = {
+        "win32": 1.0,
+    }
+    MIN_SPLASH_SECONDS = SPLASH_SECONDS_BY_PLATFORM.get(sys.platform, 1.0)  # 그 외 플랫폼(리눅스 등) 기본값
+    FADE_OUT_MS = 400
+    remaining = MIN_SPLASH_SECONDS - (time.time() - splash_shown_at)
+    if remaining > 0:
+        wait_loop = QEventLoop()
+        QTimer.singleShot(int(remaining * 1000), wait_loop.quit)
+        wait_loop.exec_()
+
+    # 뚝 끊기듯 사라지지 않도록, 닫기 전에 서서히 투명해지는 페이드아웃을 넣는다.
+    fade = QPropertyAnimation(splash, b"windowOpacity")
+    fade.setDuration(FADE_OUT_MS)
+    fade.setStartValue(1.0)
+    fade.setEndValue(0.0)
+    fade.setEasingCurve(QEasingCurve.OutCubic)
+    fade_loop = QEventLoop()
+    fade.finished.connect(fade_loop.quit)
+    fade.start()
+    fade_loop.exec_()
+
+    splash.close()
+
+    sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

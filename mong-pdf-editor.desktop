@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Mong PDF Editor
+Comment=PDF 페이지 편집 및 인쇄 도구
+Exec=python3 /home/minux22/MongPDFEditor/MongPDFEditor.py %f
+Icon=/home/minux22/MongPDFEditor/app_icon.png
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+StartupNotify=true
