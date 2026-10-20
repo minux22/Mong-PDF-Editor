@@ -427,7 +427,8 @@ class PageThumbnailWidget(QLabel):
     영역이 바로 잡히면서 화면이 안 멈춘다. 실제 페이지 이미지는 스크롤해서 화면에
     보일 때(ensure_rendered) 그때 처음 한 번만 그린다."""
 
-    THUMB_W = 130
+    THUMB_W = 130      # 기본 폭(페이지뷰 기본 너비에서의 크기)
+    MIN_THUMB_W = 80   # 페이지뷰를 좁혔을 때의 최소 폭 — A4 기준 80x113px, 쪽 배치와 큰 글씨는 알아볼 수 있는 정도
     DRAG_THRESHOLD = 8
 
     def __init__(self, panel: "ThumbnailPanel", page_index: int):
@@ -441,6 +442,7 @@ class PageThumbnailWidget(QLabel):
         self._press_pos = None
         self._dragging = False
         self._rendered = False
+        self._src_pixmap = None  # 마지막으로 실제 렌더링한 원본(폭을 드래그하는 동안 이걸 늘이고 줄여서 보여줌)
         self.setAlignment(Qt.AlignCenter)
         self.setCursor(Qt.PointingHandCursor)
         self._build_placeholder()
@@ -509,8 +511,18 @@ class PageThumbnailWidget(QLabel):
             Qt.AlignCenter, f"{self.page_index + 1}"
         )
         painter.end()
+        self._src_pixmap = canvas
         self.setPixmap(canvas)
         self.setFixedSize(canvas.size())
+
+    def preview_scale(self):
+        """페이지뷰 폭을 드래그하는 동안: 다시 렌더링하지 않고 이미 그린 이미지를 새 크기로 늘이거나 줄여서 바로 보여준다."""
+        w, h = self._canvas_size()
+        if self._src_pixmap is not None:
+            self.setPixmap(self._src_pixmap.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+            self.setFixedSize(w, h)
+        else:
+            self._build_placeholder()  # 아직 안 그린 칸은 새 크기의 회색 칸으로
 
     def set_selected(self, selected: bool):
         self._selected = selected
@@ -587,7 +599,8 @@ class ThumbnailPanel(QWidget):
         super().__init__()
         self.win = win
         self.columns = 2  # 기본값: 한 줄에 2매씩 미리보기
-        self.thumb_w = PageThumbnailWidget.THUMB_W  # 현재 썸네일 폭(px) — 패널 폭을 넓히면 커진다 (기본 폭이 최소값)
+        self.thumb_w = PageThumbnailWidget.THUMB_W  # 현재 썸네일 폭(px) — 패널 폭에 맞춰 커지고 작아진다
+        self._sharp_w = self.thumb_w  # 썸네일이 실제로(선명하게) 렌더링된 기준 폭
         self._resize_thumb_timer = QTimer(self)
         self._resize_thumb_timer.setSingleShot(True)
         self._resize_thumb_timer.setInterval(120)
@@ -638,35 +651,61 @@ class ThumbnailPanel(QWidget):
     MAX_THUMB_W = 420
 
     def _wanted_thumb_w(self) -> int:
-        """지금 패널 폭에서 한 줄에 columns개가 꼭 맞게 들어가는 썸네일 폭. 기본 폭(130)보다 작아지진 않는다."""
+        """지금 패널 폭에서 한 줄에 columns개가 꼭 맞게 들어가는 썸네일 폭 (MIN_THUMB_W ~ MAX_THUMB_W)."""
         avail = (self.width() - self.GRID_MARGIN * 2 - self.GRID_SPACING * (self.columns - 1)
                  - self.SCROLLBAR_BUFFER)
         w = avail // self.columns - 8
-        return max(PageThumbnailWidget.THUMB_W, min(self.MAX_THUMB_W, w))
+        return max(PageThumbnailWidget.MIN_THUMB_W, min(self.MAX_THUMB_W, w))
+
+    def _top_row(self) -> int:
+        cell_w, cell_h = self._thumb_cell_size()
+        bar = self.scroll.verticalScrollBar()
+        return max(0, bar.value() - self.GRID_MARGIN) // max(1, cell_h + self.GRID_SPACING)
+
+    def _restore_top_row(self, row: int):
+        if self._thumb_widgets:
+            _, h = self._thumb_cell_size()
+            self.scroll.verticalScrollBar().setValue(self.GRID_MARGIN + row * (h + self.GRID_SPACING))
+
+    def _live_resize_thumbs(self, new_w: int):
+        """폭을 드래그하는 동안(실시간): 화면에 보이는 썸네일은 이미 그린 이미지를 늘이거나 줄여 보여주고,
+        나머지는 칸 크기만 맞춘다. 다시 렌더링하지 않으므로 가볍다. 선명한 렌더링은 멈춘 뒤 _apply_thumb_width에서."""
+        top_row = self._top_row()
+        self.thumb_w = new_w
+        first, last = self._visible_index_range()
+        for i, t in enumerate(self._thumb_widgets):
+            if first <= i <= last:
+                t.preview_scale()
+            else:
+                t.setFixedSize(*t._canvas_size())
+        self._restore_top_row(top_row)
 
     def _apply_thumb_width(self):
-        new_w = self._wanted_thumb_w()
-        if new_w == self.thumb_w:
+        """폭 드래그가 멈췄을 때: 새 크기로 선명하게 다시 그린다 (보이는 것만, 나머지는 스크롤할 때)."""
+        if self._sharp_w == self.thumb_w:
             return
-        # 크기를 바꾸기 전에, 지금 맨 위에 보이던 줄을 기억해서 바꾼 뒤에도 같은 쪽 근처를 보여준다
-        cell_w, cell_h = self._thumb_cell_size()
-        old_row_h = cell_h + self.GRID_SPACING
-        bar = self.scroll.verticalScrollBar()
-        top_row = max(0, bar.value() - self.GRID_MARGIN) // max(1, old_row_h)
-        self.thumb_w = new_w
+        top_row = self._top_row()
+        self._sharp_w = self.thumb_w
         for t in self._thumb_widgets:
             t._rendered = False
-            t._build_placeholder()
-        if self._thumb_widgets:
-            _, new_h = self._thumb_cell_size()
-            bar.setValue(self.GRID_MARGIN + top_row * (new_h + self.GRID_SPACING))
+            t._src_pixmap = None
+            t.setFixedSize(*t._canvas_size())
+        self._restore_top_row(top_row)
+        first, last = self._visible_index_range()
+        for i, t in enumerate(self._thumb_widgets):
+            if not (first <= i <= last):
+                t._build_placeholder()  # 화면 밖은 가벼운 회색 칸으로 (보일 때 렌더링)
         self.render_visible_thumbnails()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._wanted_thumb_w() != self.thumb_w:
-            self._resize_thumb_timer.start()  # 드래그 중엔 기다렸다가 멈추면 한 번만 다시 그림
-        self.render_visible_thumbnails()
+        new_w = self._wanted_thumb_w()
+        if new_w != self.thumb_w:
+            self._live_resize_thumbs(new_w)
+        if self.thumb_w != self._sharp_w:
+            self._resize_thumb_timer.start()  # 드래그를 멈추고 잠시 뒤 선명하게 다시 그림
+        else:
+            self.render_visible_thumbnails()
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
@@ -780,14 +819,24 @@ class ThumbnailPanel(QWidget):
         페이지 인덱스만 렌더링한다. 레이아웃 타이밍에 전혀 의존하지 않아 더 안정적이다."""
         if not self._thumb_widgets:
             return
+        first_idx, last_idx = self._visible_index_range()
+        for idx in range(first_idx, last_idx + 1):
+            thumb = self._thumb_widgets[idx]
+            if not thumb._rendered:
+                thumb.ensure_rendered()
+
+    def _visible_index_range(self, margin: int = 500):
+        """지금 스크롤 위치(위아래 margin px 여유 포함)에 들어오는 페이지 인덱스 범위 (first, last)."""
+        if not self._thumb_widgets:
+            return 0, -1
         cell_w, cell_h = self._thumb_cell_size()
         row_h = cell_h + self.GRID_SPACING
         if row_h <= 0:
-            return
+            return 0, -1
 
         scrollbar = self.scroll.verticalScrollBar()
         viewport_h = self.scroll.viewport().height()
-        margin = 500  # 스크롤 중 빈 회색 박스가 잠깐 보이는 걸 줄이기 위해 위아래로 미리 렌더링해두는 범위
+        # margin: 스크롤 중 빈 회색 박스가 잠깐 보이는 걸 줄이기 위해 위아래로 미리 렌더링해두는 범위
         y_top = scrollbar.value() - margin
         y_bottom = scrollbar.value() + viewport_h + margin
 
@@ -799,11 +848,7 @@ class ThumbnailPanel(QWidget):
         offset = self._page_offset
         first_idx = max(0, int(first_row) * self.columns - offset)
         last_idx = min(total - 1, (int(last_row) + 1) * self.columns - 1 - offset)
-
-        for idx in range(first_idx, last_idx + 1):
-            thumb = self._thumb_widgets[idx]
-            if not thumb._rendered:
-                thumb.ensure_rendered()
+        return first_idx, last_idx
 
     def sync_selection(self):
         for thumb in self._thumb_widgets:
@@ -2767,6 +2812,7 @@ class PDFClickPrinter(QMainWindow):
         # 왼쪽: 북마크(목차) 목록 / 오른쪽: 페이지 뷰
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.splitterMoved.connect(self.on_splitter_moved)
+        self.splitter.setOpaqueResize(True)  # 드래그하는 동안에도 패널 폭이 실시간으로 바뀌도록 (썸네일 실시간 확대/축소)
 
         self.bookmark_tree = BookmarkTree()
         self.bookmark_tree.setHeaderHidden(True)
