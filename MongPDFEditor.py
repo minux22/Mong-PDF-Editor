@@ -905,6 +905,17 @@ class ThumbnailPanel(QWidget):
         self.win._sync_document_view_to(new_idx)
         return True
 
+    def center_on_page(self, page_index: int):
+        """문서 뷰에서 페이지를 선택했을 때: 페이지뷰를 스크롤해 그 썸네일이 세로 가운데 오도록 한다."""
+        if not (0 <= page_index < len(self._thumb_widgets)):
+            return
+        cell_w, cell_h = self._thumb_cell_size()
+        row = (page_index + self._page_offset) // self.columns
+        top = self.GRID_MARGIN + row * (cell_h + self.GRID_SPACING)
+        bar = self.scroll.verticalScrollBar()
+        bar.setValue(int(top + cell_h / 2 - self.scroll.viewport().height() / 2))
+        self.render_visible_thumbnails()
+
     def _scroll_to_page(self, page_index: int):
         cell_w, cell_h = self._thumb_cell_size()
         row_h = cell_h + self.GRID_SPACING
@@ -4739,6 +4750,10 @@ class PDFClickPrinter(QMainWindow):
                         self.selected_pages = {page_idx}
                         self.current_page = page_idx
                 self.render_current_page()
+                if page_idx in self.selected_pages:
+                    self._center_thumb(page_idx)
+                elif hasattr(self, "thumbnail_panel"):
+                    self.thumbnail_panel.sync_selection()
                 return
 
     def _page_step(self) -> int:
@@ -4754,6 +4769,12 @@ class PDFClickPrinter(QMainWindow):
 
     def next_page(self):
         self.jump_by(self._page_step())
+
+    def _center_thumb(self, page_index: int):
+        """문서 뷰에서 선택한 페이지를 페이지뷰에서도 가운데로 보여준다 (선택 테두리 동기화 포함)."""
+        if hasattr(self, "thumbnail_panel"):
+            self.thumbnail_panel.sync_selection()
+            self.thumbnail_panel.center_on_page(page_index)
 
     def _arrow_page_flip(self, direction: int) -> bool:
         """↑/↓: PageUp/PageDown과 같은 쪽 넘기기. Single 모드에서 확대돼 화면이 스크롤되는 상태라면
@@ -4777,8 +4798,7 @@ class PDFClickPrinter(QMainWindow):
             self.selected_pages = {shown[0]}
             self.current_page = shown[0]
             self.render_current_page()
-            if hasattr(self, "thumbnail_panel"):
-                self.thumbnail_panel.sync_selection()
+            self._center_thumb(shown[0])
         else:
             self.prev_page() if direction < 0 else self.next_page()
         return True
@@ -4829,8 +4849,7 @@ class PDFClickPrinter(QMainWindow):
             self.selected_pages = {new}
             self.current_page = new
             self.render_current_page()
-        if hasattr(self, "thumbnail_panel"):
-            self.thumbnail_panel.sync_selection()
+        self._center_thumb(new)
         return True
 
     def eventFilter(self, obj, event):
