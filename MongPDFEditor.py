@@ -1,5 +1,5 @@
 """
-Mong PDF Editor  (버전 1.00)
+Mong PDF Editor  (버전 1.01)
 - PDF를 열면 현재 쪽이 창 크기에 맞춰(페이지 맞춤) 표시됨 — 이 상태가 줌아웃 최대치
 - Ctrl + 마우스 휠로 줌인/줌아웃 (올리면 확대, 내리면 축소, 페이지 맞춤 아래로는 더 축소 안 됨)
 - 확대된 상태: 클릭 후 드래그하면 페이지 안을 이동(패닝, 커서가 움켜쥔 손 모양으로 바뀜),
@@ -68,7 +68,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.00"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.01"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -453,7 +453,7 @@ class PageThumbnailWidget(QLabel):
         pw, ph = page.rect.width, page.rect.height
         if pw <= 0 or ph <= 0:
             return 100, 140
-        scale = self.THUMB_W / pw
+        scale = self.panel.thumb_w / pw
         return round(pw * scale) + 8, round(ph * scale) + 26
 
     def _build_placeholder(self):
@@ -489,7 +489,7 @@ class PageThumbnailWidget(QLabel):
         pw, ph = page.rect.width, page.rect.height
         if pw <= 0 or ph <= 0:
             return
-        scale = self.THUMB_W / pw
+        scale = self.panel.thumb_w / pw
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
         img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
         qpix = QPixmap.fromImage(img)
@@ -587,6 +587,11 @@ class ThumbnailPanel(QWidget):
         super().__init__()
         self.win = win
         self.columns = 2  # 기본값: 한 줄에 2매씩 미리보기
+        self.thumb_w = PageThumbnailWidget.THUMB_W  # 현재 썸네일 폭(px) — 패널 폭을 넓히면 커진다 (기본 폭이 최소값)
+        self._resize_thumb_timer = QTimer(self)
+        self._resize_thumb_timer.setSingleShot(True)
+        self._resize_thumb_timer.setInterval(120)
+        self._resize_thumb_timer.timeout.connect(self._apply_thumb_width)
         self._thumb_widgets = []
         self._drag_source_indices = None
         self._insert_indicator_index = None
@@ -630,8 +635,37 @@ class ThumbnailPanel(QWidget):
         # 놓으면 지금처럼 메인 윈도우가 받아서 "문서 전체 교체"로 처리된다.)
         self.setAcceptDrops(True)
 
+    MAX_THUMB_W = 420
+
+    def _wanted_thumb_w(self) -> int:
+        """지금 패널 폭에서 한 줄에 columns개가 꼭 맞게 들어가는 썸네일 폭. 기본 폭(130)보다 작아지진 않는다."""
+        avail = (self.width() - self.GRID_MARGIN * 2 - self.GRID_SPACING * (self.columns - 1)
+                 - self.SCROLLBAR_BUFFER)
+        w = avail // self.columns - 8
+        return max(PageThumbnailWidget.THUMB_W, min(self.MAX_THUMB_W, w))
+
+    def _apply_thumb_width(self):
+        new_w = self._wanted_thumb_w()
+        if new_w == self.thumb_w:
+            return
+        # 크기를 바꾸기 전에, 지금 맨 위에 보이던 줄을 기억해서 바꾼 뒤에도 같은 쪽 근처를 보여준다
+        cell_w, cell_h = self._thumb_cell_size()
+        old_row_h = cell_h + self.GRID_SPACING
+        bar = self.scroll.verticalScrollBar()
+        top_row = max(0, bar.value() - self.GRID_MARGIN) // max(1, old_row_h)
+        self.thumb_w = new_w
+        for t in self._thumb_widgets:
+            t._rendered = False
+            t._build_placeholder()
+        if self._thumb_widgets:
+            _, new_h = self._thumb_cell_size()
+            bar.setValue(self.GRID_MARGIN + top_row * (new_h + self.GRID_SPACING))
+        self.render_visible_thumbnails()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        if self._wanted_thumb_w() != self.thumb_w:
+            self._resize_thumb_timer.start()  # 드래그 중엔 기다렸다가 멈추면 한 번만 다시 그림
         self.render_visible_thumbnails()
 
     def dragEnterEvent(self, event):
@@ -731,7 +765,7 @@ class ThumbnailPanel(QWidget):
         if self._thumb_widgets:
             w = self._thumb_widgets[0]
             return w.width(), w.height()
-        base = PageThumbnailWidget.THUMB_W + 8
+        base = self.thumb_w + 8
         return base, base + 52
 
     def render_visible_thumbnails(self):
@@ -794,10 +828,51 @@ class ThumbnailPanel(QWidget):
             self._last_shift_anchor = page_index
 
         self.win.current_page = page_index
+        self.win._kb_target = "thumb"  # 이후 방향키는 페이지뷰 선택 이동으로 쓴다
         self.sync_selection()
         # Single: 그 페이지로 이동 / Two: 그 페이지가 속한 스프레드로 이동(좌우 위치도 자동으로 맞음)
         # / Wide: 그 페이지가 속한 고정 묶음으로 이동 — 선택 상태(selected_pages)는 그대로 유지됨
         self.win._sync_document_view_to(page_index)
+
+    def move_selection(self, d_row: int, d_col: int) -> bool:
+        """한 장만 선택된 상태에서 방향키로 선택을 옮긴다. 옮긴 썸네일이 화면 밖이면 그만큼 스크롤.
+        옮길 곳이 없으면(문서 끝/처음) 선택은 그대로 두고 False."""
+        if len(self.win.selected_pages) != 1 or not self._thumb_widgets:
+            return False
+        cur = next(iter(self.win.selected_pages))
+        cols = self.columns
+        row, col = divmod(cur + self._page_offset, cols)
+        new_row, new_col = row + d_row, col + d_col
+        if not (0 <= new_col < cols):
+            new_idx = cur + d_col  # 줄 끝에서 좌/우: 다음(이전) 줄로 이어서
+        else:
+            new_idx = new_row * cols + new_col - self._page_offset
+        total = len(self._thumb_widgets)
+        if new_idx < 0 or new_idx >= total:
+            # 위/아래로 더 갈 곳이 없어도, 아직 화면 밖에 걸친 줄이 있으면 스크롤은 해준다
+            self._scroll_to_page(cur)
+            return True
+        self.win.selected_pages = {new_idx}
+        self._last_shift_anchor = new_idx
+        self.win.current_page = new_idx
+        self.sync_selection()
+        self._scroll_to_page(new_idx)
+        self.win._sync_document_view_to(new_idx)
+        return True
+
+    def _scroll_to_page(self, page_index: int):
+        cell_w, cell_h = self._thumb_cell_size()
+        row_h = cell_h + self.GRID_SPACING
+        row = (page_index + self._page_offset) // self.columns
+        top = self.GRID_MARGIN + row * row_h
+        bottom = top + cell_h
+        bar = self.scroll.verticalScrollBar()
+        view_h = self.scroll.viewport().height()
+        if top < bar.value():
+            bar.setValue(top - self.GRID_MARGIN)
+        elif bottom > bar.value() + view_h:
+            bar.setValue(bottom - view_h + self.GRID_MARGIN)
+        self.render_visible_thumbnails()
 
     # ---------- 우클릭 메뉴 ----------
     def show_context_menu(self, global_pos):
@@ -2469,6 +2544,7 @@ class PDFClickPrinter(QMainWindow):
         self._wide_target_geometry = None  # Wide 모드로 리사이즈할 때 스스로 지정한 목표 지오메트리
         self._bookmark_saved_width = ThumbnailPanel.preferred_width(2)  # 북마크/페이지 패널을 껐다가 다시 켤 때 복원할 폭
         self._mode_geometry = {"single": None, "two": None}  # 모드별로 마지막 창 크기/위치 기억
+        self._kb_target = "doc"  # 방향키로 선택을 옮길 대상: 마지막으로 클릭한 곳 ("doc" 문서 뷰 / "thumb" 페이지뷰)
         self.selected_pages = set()  # Two/Wide에서 클릭으로 선택되기 전까지는 빈 집합 (테두리 없음, Enter 무반응)
         self._suppress_auto_switch = False  # 문서 로딩 직후 잠깐 자동전환 검사를 쉬게 하는 플래그
         self._page_clipboard = None  # 복사/잘라내기한 페이지들을 담아두는 임시 fitz 문서
@@ -4596,6 +4672,7 @@ class PDFClickPrinter(QMainWindow):
         # - 일반 클릭: 그 페이지만 단독 선택(이미 그 페이지 하나만 선택되어 있었다면 해제/토글)
         # - Ctrl+클릭(Wide 모드에서만): 기존 선택은 유지한 채 그 페이지를 추가/제외(다중 선택)
         # Single 모드는 선택 개념이 없어서 클릭이 아무 동작도 하지 않는다.
+        self._kb_target = "doc"
         if self.view_mode == "single":
             return
         for page_idx, x_start, width in self._page_regions:
@@ -4628,7 +4705,55 @@ class PDFClickPrinter(QMainWindow):
     def next_page(self):
         self.jump_by(self._page_step())
 
+    def _arrow_select(self, key) -> bool:
+        """한 장이 선택된 상태에서 방향키로 선택 페이지를 옮긴다 (마우스 없이 선택 인쇄를 빠르게 하려는 용도).
+        - 마지막으로 페이지뷰(썸네일)를 클릭했으면: 페이지뷰 안에서 상하좌우로 이동, 화면 밖이면 스크롤
+        - 아니면 Two/Wide 문서 뷰에서 좌/우로 이동. 보이는 쪽의 끝에서 한 번 더 누르면 다음(이전) 묶음으로
+          넘어가며 다음은 가장 왼쪽, 이전은 가장 오른쪽 페이지가 선택된다.
+        처리했으면 True."""
+        if not self.doc or len(self.selected_pages) != 1:
+            return False
+        if key not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
+            return False
+        if self._kb_target == "thumb" and self.thumbnail_panel.isVisible():
+            d_row = {Qt.Key_Up: -1, Qt.Key_Down: 1}.get(key, 0)
+            d_col = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(key, 0)
+            return self.thumbnail_panel.move_selection(d_row, d_col)
+        if self.view_mode not in ("two", "wide") or key not in (Qt.Key_Left, Qt.Key_Right):
+            return False
+        step = -1 if key == Qt.Key_Left else 1
+        idxs = [p for p, _, _ in self._page_regions]
+        sel = next(iter(self.selected_pages))
+        if sel not in idxs:
+            return False
+        pos = idxs.index(sel) + step
+        if 0 <= pos < len(idxs):
+            new = idxs[pos]
+            self.selected_pages = {new}
+            self.current_page = new
+            self.render_current_page()
+        else:
+            target = (idxs[-1] + 1) if step > 0 else (idxs[0] - 1)
+            if not (0 <= target < len(self.doc)):
+                return True  # 문서의 처음/끝 — 더 갈 곳 없음
+            self._sync_document_view_to(target)
+            shown = [p for p, _, _ in self._page_regions]
+            new = shown[0] if step > 0 else shown[-1]
+            if new == sel:
+                new = target  # 묶음 경계가 어긋나 같은 쪽이 다시 맨 왼쪽/오른쪽이면, 실제로 한 칸 이동시킨다
+            self.selected_pages = {new}
+            self.current_page = new
+            self.render_current_page()
+        if hasattr(self, "thumbnail_panel"):
+            self.thumbnail_panel.sync_selection()
+        return True
+
     def keyPressEvent(self, event):
+        if event.key() in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down) \
+                and not (event.modifiers() & (Qt.ControlModifier | Qt.AltModifier | Qt.ShiftModifier)) \
+                and self._arrow_select(event.key()):
+            event.accept()
+            return
         if event.key() in (Qt.Key_Left, Qt.Key_PageUp):
             self.prev_page()
         elif event.key() in (Qt.Key_Right, Qt.Key_PageDown):
