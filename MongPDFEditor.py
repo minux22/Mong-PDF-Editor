@@ -3020,6 +3020,8 @@ class PDFClickPrinter(QMainWindow):
         # "연결 프로그램"으로 실행되어 PDF 경로가 인자로 넘어온 경우 자동으로 열기.
         # 창이 실제로 화면에 표시되어 레이아웃이 확정된 뒤에 로드해야
         # 뷰 영역 크기를 정확히 계산해서 처음부터 페이지 맞춤으로 표시된다.
+        # 처음 실행하면 키보드 포커스는 문서 영역에 (방향키 = 쪽 넘기기, '문서 영역 중심')
+        QTimer.singleShot(0, self.page_area.setFocus)
         if len(sys.argv) > 1:
             path = sys.argv[1]
             QTimer.singleShot(0, lambda: self.load_pdf(path))
@@ -3537,6 +3539,7 @@ class PDFClickPrinter(QMainWindow):
             self.splitter.setSizes([0, total])
             self._fixed_page_width = total
             self.bookmark_toggle_btn.setText("›")
+            self._kb_target = "doc"  # 사이드 바를 접으면 방향키는 다시 문서 영역 중심으로
         else:
             total = sum(self.splitter.sizes())
             bw = min(self._bookmark_saved_width, max(total - 100, 0))
@@ -3556,6 +3559,7 @@ class PDFClickPrinter(QMainWindow):
         if which == "bookmark":
             self.side_stack.setCurrentWidget(self.bookmark_tree)
             self.bookmark_switch_btn.setChecked(True)
+            self._kb_target = "doc"  # 북마크 탭으로 바꾸면 방향키는 문서 영역 중심으로
         else:
             self.side_stack.setCurrentWidget(self.thumbnail_panel)
             self.page_switch_btn.setChecked(True)
@@ -3966,6 +3970,9 @@ class PDFClickPrinter(QMainWindow):
             self._fixed_page_width = total
         if self.view_mode == "single":
             self.selected_pages = {self.current_page}  # Single: 지금 보는 쪽 = 선택된 쪽
+        # 문서를 열면 항상 '문서 영역 중심'으로 시작: 키보드 포커스를 문서 영역에 두고 방향키는 쪽 넘기기
+        self._kb_target = "doc"
+        self.page_area.setFocus()
         self.set_side_panel_view("bookmark" if has_bookmarks else "page")
 
     def jump_to_bookmark(self, item, column):
@@ -4787,6 +4794,15 @@ class PDFClickPrinter(QMainWindow):
             self.thumbnail_panel.sync_selection()
             self.thumbnail_panel.center_on_page(page_index)
 
+    def _thumb_keys_active(self) -> bool:
+        """방향키가 '페이지뷰 중심' 동작을 따를지. 마지막으로 페이지뷰 썸네일을 클릭했고, 사이드 바가
+        실제로 펼쳐져 있으며(폭 > 0) 그 안에 [페이지] 탭이 보일 때만 True.
+        (사이드 바를 접어도 위젯 자체는 '보이는' 상태로 남기 때문에 폭으로 판단해야 한다)"""
+        return (self._kb_target == "thumb"
+                and self.side_panel.isVisible()
+                and self.splitter.sizes()[0] > 0
+                and self.side_stack.currentWidget() is self.thumbnail_panel)
+
     def _arrow_page_flip(self, direction: int) -> bool:
         """↑/↓: PageUp/PageDown과 같은 쪽 넘기기. Single 모드에서 확대돼 화면이 스크롤되는 상태라면
         ↑/↓는 원래대로 화면 스크롤에 쓰이도록 False를 돌려준다."""
@@ -4826,7 +4842,7 @@ class PDFClickPrinter(QMainWindow):
             return False
         if key not in (Qt.Key_Left, Qt.Key_Right, Qt.Key_Up, Qt.Key_Down):
             return False
-        thumb_active = self._kb_target == "thumb" and self.thumbnail_panel.isVisible()
+        thumb_active = self._thumb_keys_active()
         if thumb_active:
             if len(self.selected_pages) != 1:
                 return False  # 페이지뷰에서 여러 장 선택 중이면 방향키는 패널 스크롤 등 본래 동작
