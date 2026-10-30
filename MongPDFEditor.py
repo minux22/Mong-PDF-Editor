@@ -2100,7 +2100,7 @@ class HancomConverter:
         # 파일 접근 보안 팝업 방지 (보안모듈이 레지스트리에 등록되어 있어야 효과가 있음)
         register_hwp_security_module()
         try:
-            self.hwp.RegisterModule("FilePathCheckDevice", "FilePathCheckerModule")
+            self.hwp.RegisterModule("FilePathCheckDLL", "FilePathCheckerModule")
         except Exception:
             pass
         try:
