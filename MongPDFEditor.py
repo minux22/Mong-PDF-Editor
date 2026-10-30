@@ -2037,7 +2037,7 @@ def _unique_path(path: str, used=()) -> str:
 
 
 def register_hwp_security_module() -> bool:
-    """프로그램 폴더(또는 소스 옆)에 있는 한글 보안모듈 DLL(FilePathChecker*.dll)을
+    """프로그램 폴더(또는 소스 옆)에 있는 한글 보안모듈 DLL(FilePathC*Module*.dll)을
     HKCU\\SOFTWARE\\HNC\\HwpAutomation\\Modules\\FilePathCheckerModule에 등록해
     한글 변환 때 뜨는 '파일 접근 허용' 경고창을 없앤다. 이미 같은 경로로 등록돼 있으면 아무것도 안 한다.
     설치 프로그램은 관리자 계정 기준으로 등록하므로, 실제 사용자 계정(HKCU)에는 여기서 한 번 더 등록한다.
@@ -2052,7 +2052,7 @@ def register_hwp_security_module() -> bool:
         dirs = [base, getattr(sys, "_MEIPASS", base), os.path.join(base, "_internal")]
         dll = None
         for d in dirs:
-            found = sorted(glob.glob(os.path.join(d, "FilePathChecker*.dll")))
+            found = sorted(glob.glob(os.path.join(d, "FilePathC*Module*.dll")))
             if found:
                 dll = os.path.abspath(found[0])
                 break
