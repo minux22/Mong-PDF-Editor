@@ -15,5 +15,5 @@ python -m PyInstaller --onedir --windowed --noupx --add-data "logo.png;." --add-
 5. dist\Mong PDF Editor\ 폴더에 실행파일(exe) 생성
 
 6. (선택) 한글 변환 경고창 제거용 보안모듈 DLL
-   - 한컴 개발자센터(https://developer.hancom.com/hwpautomation)의 '보안모듈(Automation).zip'에서 DLL(FilePathChecker...Module...dll, 한컴 배포 파일, 저장소에 미포함)을 받아 소스코드와 같은 폴더에 둔다.
+   - 한컴 개발자센터(https://developer.hancom.com/hwpautomation)의 '보안모듈(Automation).zip'에서 DLL(FilePathCheckerModuleExample.dll, 한컴 배포 파일, 저장소에 미포함)을 받아 소스코드와 같은 폴더에 둔다.
    - 없어도 빌드는 되지만 HWP 변환 때 '파일 접근 허용' 경고창이 계속 뜬다. (자세한 내용: README.md, 2번 문서)
