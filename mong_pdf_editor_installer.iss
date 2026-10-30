@@ -15,6 +15,8 @@
 #define MyAppPublisher "Mong PDF Editor"
 #define MyAppExeName "Mong PDF Editor.exe"
 #define MyBuildDir "dist\Mong PDF Editor"
+; 한글 보안모듈 DLL(한글 변환 시 '파일 접근 허용' 경고창 방지) — 이 파일 이름이 다르면 아래 한 줄만 고칠 것
+#define MyHwpDll "FilePathCheckerModuleExample.dll"
 
 [Setup]
 ; 이 GUID는 이 앱 전용 — 다른 프로젝트에 재사용하지 말 것 (업데이트 설치 인식에 쓰임)
@@ -45,6 +47,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 [Files]
 ; PyInstaller --onedir 결과물(logo.png, app_icon.png 포함) 통째로 복사
 Source: "{#MyBuildDir}\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
+; 한글 보안모듈 DLL: 프로젝트 루트(이 .iss 옆)에 두면 프로그램 폴더로 복사됨. 없으면 건너뜀(경고창만 계속 뜸)
+Source: "{#MyHwpDll}"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -66,6 +70,12 @@ Root: HKLM; Subkey: "SOFTWARE\Classes\Applications\{#MyAppExeName}"; \
 ; ---- 프로그램이 실행 중 QSettings로 저장하는 사용자 설정 레지스트리를 ----
 ; ---- 제거할 때 함께 깨끗이 지움 (HKCU\Software\MongPDFEditor) ----
 Root: HKCU; Subkey: "Software\MongPDFEditor"; Flags: uninsdeletekey
+
+; ---- 한글 보안모듈 등록 (HKCU) — 프로그램 폴더로 복사된 DLL을 가리킴 ----
+; 앱도 한글 변환을 시작할 때 실제 사용자 계정 기준으로 같은 값을 다시 확인/등록한다
+Root: HKCU; Subkey: "SOFTWARE\HNC\HwpAutomation\Modules"; ValueType: string; \
+    ValueName: "FilePathCheckerModule"; ValueData: "{app}\{#MyHwpDll}"; \
+    Flags: uninsdeletevalue; Check: FileExists(ExpandConstant('{app}\{#MyHwpDll}'))
 
 [UninstallDelete]
 ; 실행 중 생성됐을 수 있는 캐시/임시 파일이 있다면 여기에 추가 (현재는 해당 없음)

@@ -2036,6 +2036,41 @@ def _unique_path(path: str, used=()) -> str:
     return cand
 
 
+def register_hwp_security_module() -> bool:
+    """프로그램 폴더(또는 소스 옆)에 있는 한글 보안모듈 DLL(FilePathChecker*.dll)을
+    HKCU\\SOFTWARE\\HNC\\HwpAutomation\\Modules\\FilePathCheckerModule에 등록해
+    한글 변환 때 뜨는 '파일 접근 허용' 경고창을 없앤다. 이미 같은 경로로 등록돼 있으면 아무것도 안 한다.
+    설치 프로그램은 관리자 계정 기준으로 등록하므로, 실제 사용자 계정(HKCU)에는 여기서 한 번 더 등록한다.
+    DLL이 없거나 등록에 실패하면 조용히 False(변환 자체는 경고창이 뜰 뿐 정상 동작)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import glob
+        import winreg
+        base = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) \
+            else os.path.dirname(os.path.abspath(__file__))
+        dirs = [base, getattr(sys, "_MEIPASS", base), os.path.join(base, "_internal")]
+        dll = None
+        for d in dirs:
+            found = sorted(glob.glob(os.path.join(d, "FilePathChecker*.dll")))
+            if found:
+                dll = os.path.abspath(found[0])
+                break
+        if not dll:
+            return False
+        key_path = r"SOFTWARE\HNC\HwpAutomation\Modules"
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            try:
+                if winreg.QueryValueEx(key, "FilePathCheckerModule")[0] == dll:
+                    return True
+            except FileNotFoundError:
+                pass
+            winreg.SetValueEx(key, "FilePathCheckerModule", 0, winreg.REG_SZ, dll)
+        return True
+    except Exception:
+        return False
+
+
 class HancomConverter:
     """한컴오피스 한글을 COM으로 조종해 hwp/hwpx를 PDF로 저장한다.
     Windows + 한컴오피스 한글 + pywin32(pip install pywin32)가 필요하다.
@@ -2063,6 +2098,7 @@ class HancomConverter:
                 "한글(한컴오피스) 자동화를 시작할 수 없습니다.\n"
                 f"원인: {e}\n\n한컴오피스 한글이 설치되어 있는지 확인해 주세요.")
         # 파일 접근 보안 팝업 방지 (보안모듈이 레지스트리에 등록되어 있어야 효과가 있음)
+        register_hwp_security_module()
         try:
             self.hwp.RegisterModule("FilePathCheckDevice", "FilePathCheckerModule")
         except Exception:
