@@ -13,3 +13,7 @@
 python -m PyInstaller --onedir --windowed --noupx --add-data "logo.png;." --add-data "app_icon.png;." --icon "icon.ico" --name "Mong PDF Editor" MongPDFEditor.py
 
 5. dist\Mong PDF Editor\ 폴더에 실행파일(exe) 생성
+
+6. (선택) 한글 변환 경고창 제거용 보안모듈 DLL
+   - FilePathCheckerModuleExample.dll(한컴 배포 파일, 저장소에 미포함)을 직접 구해 소스코드와 같은 폴더에 둔다.
+   - 없어도 빌드는 되지만 HWP 변환 때 '파일 접근 허용' 경고창이 계속 뜬다. (자세한 내용: README.md, 2번 문서)
