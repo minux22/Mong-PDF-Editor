@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.08"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.09"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -446,7 +446,7 @@ class FadeMenu(QMenu):
     (닫힌 '뒤에' 잔상을 띄우면 그 사이 한 프레임 동안 아무것도 없어서 깜빡임이 생긴다)
     잔상 창은 한 번만 만들어 두고 계속 다시 쓴다 — 새 창을 만들면 화면에 뜨기까지 시간이 걸려서."""
 
-    def __init__(self, parent=None, ms_out: int = 190):
+    def __init__(self, parent=None, ms_out: int = 100):
         super().__init__(parent)
         self._ms_out = ms_out
         self.fade_enabled = True   # False면 페이드 없이 바로 뜨고 바로 사라짐 (열 때마다 정해서 연다)
