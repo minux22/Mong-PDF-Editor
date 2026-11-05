@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.15"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.16"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -548,12 +548,12 @@ def attach_paw_bar(progress, key: str):
 class PawProgressBar(QProgressBar):
     """진행창용 막대: 고른 동물의 발바닥이 총총 걸어가다가 가끔 멈칫하고 다시 걷는다 (간격·쉬는 시간은 매번 조금씩 랜덤).
     가장 최근 발자국 4개는 늘 선명하고, 다섯 번째가 찍히는 순간 가장 오래된 것부터 하나씩 흐려지며 사라진다
-    (사라지는 중인 것까지 합쳐 화면에는 최대 6개). 끝까지 가면 처음부터. 그 아래 얇은 진행 막대."""
+    (사라지는 중인 것까지 합쳐 화면에는 최대 5개). 끝까지 가면 처음부터. 그 아래 얇은 진행 막대."""
     STRIDE = 17          # 걸음 사이 가로 간격(px) — 아주 가깝게 (±2px 흔들림)
     PAW = 18
     FADE_MS = 420        # 사라지는 데 걸리는 시간
     KEEP = 4             # 늘 선명하게 남는 발자국 수
-    MAX_SHOWN = 6        # 사라지는 중인 것까지 합친 최대 개수
+    MAX_SHOWN = 5        # 사라지는 중인 것까지 합친 최대 개수
 
     def __init__(self, key: str, parent=None):
         super().__init__(parent)
@@ -592,7 +592,7 @@ class PawProgressBar(QProgressBar):
             alive.append(self._steps[-1])
             while len(alive) > self.KEEP:                 # 다섯 번째가 찍히면 가장 오래된 것부터 흐려지기 시작
                 alive.pop(0)["fade_at"] = now
-            while len(self._steps) > self.MAX_SHOWN:      # 너무 빨리 걸어 6개를 넘으면 가장 오래된 것은 바로 정리
+            while len(self._steps) > self.MAX_SHOWN:      # 5개를 넘으면 가장 오래된(사라지는 중인) 것은 바로 정리
                 self._steps.pop(0)
             # 다음 걸음까지: 보통은 총총(0.11~0.22초), 가끔 멈칫(0.45~0.95초)
             r = random.random()
@@ -3288,8 +3288,7 @@ class DoneStamp(QWidget):
 
 
 class DropHint(QWidget):
-    """PDF/한글 파일을 창 위로 끌고 왔을 때: 옅은 바탕 + 점선 테두리 + '여기에 놓으면 열려요'.
-    빈 화면이면 가운데 친구는 그대로 두고 안내 문구만 친구 바로 아래에, 문서가 열려 있으면 가운데에."""
+    """PDF/한글 파일을 창 위로 끌고 왔을 때: 옅은 바탕 + 점선 테두리 (빈 화면 가운데 친구는 그대로)."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -3343,20 +3342,6 @@ class DropHint(QWidget):
         p.setBrush(bg)
         p.setPen(QPen(QColor(T["sel"]), 2, Qt.DashLine))
         p.drawRoundedRect(r, 12, 12)
-        # 안내 문구 위치: 빈 화면 가운데 친구가 보이면 그 바로 아래, 아니면 가운데
-        y = r.center().y() - 12
-        mw = self.window()
-        ev = getattr(mw, "empty_view", None)
-        if ev is not None and not ev.isHidden() and getattr(mw, "doc", None) is None:
-            pic = mw.empty_pic
-            bottom = ev.y() + pic.y() + pic.height() - 6
-            y = bottom
-        f = QFont(self.font())
-        f.setBold(True)
-        f.setPixelSize(14)
-        p.setFont(f)
-        p.setPen(QColor(T["text"]))
-        p.drawText(QRectF(r.left(), y, r.width(), 24), Qt.AlignCenter, "여기에 놓으면 열려요")
         p.end()
 
 def _qcolor_rgba(css: str) -> QColor:
@@ -5934,6 +5919,10 @@ class PDFClickPrinter(QMainWindow):
         return True
 
     def eventFilter(self, obj, event):
+        # 페이지 영역 크기가 바뀌면(문서를 닫으며 사이드 바가 접히는 등) 빈 화면 친구를 다시 가운데로
+        if (event.type() == QEvent.Resize and obj is getattr(self, "page_container", None)
+                and self.doc is None):
+            QTimer.singleShot(0, self._update_empty_view)
         # Tab: 사이드 바(북마크/페이지뷰) 펼치기/접기. Qt는 Tab을 '다음 위젯으로 포커스 이동'에
         # 먼저 써버려서 QShortcut으로는 안정적으로 안 잡히므로 여기서 가로챈다.
         # 입력칸(쪽 번호·검색 등)에 커서가 있을 때는 Tab 본래 동작(다음 칸 이동)을 그대로 둔다.
