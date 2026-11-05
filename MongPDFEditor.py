@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.19"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.20"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -5420,7 +5420,7 @@ class PDFClickPrinter(QMainWindow):
         self.main_menu.popup(pos)
 
     def show_done_stamp(self, text: str):
-        """작업이 끝났음을 알리는 말풍선. 위젯이 보이면 그 왼쪽 옆, 아니면 창 오른쪽 아래.
+        """작업이 끝났음을 알리는 말풍선. 위젯(또는 빈 화면 가운데 친구) 옆에만 나오고, 친구가 안 보이면 생략.
         (별도 대화상자에서 작업이 끝나도 늘 메인창의 친구 옆에 나온다)"""
         fw = self.friend_widget
         if not fw.isHidden():
@@ -5429,8 +5429,7 @@ class PDFClickPrinter(QMainWindow):
         elif self.doc is None and not self.empty_view.isHidden():
             anchor = self.empty_pic.mapTo(self, self.empty_pic.bubble_anchor())   # 빈 화면 가운데 친구
         else:
-            bar = self.page_progress_bar.width() if self.page_progress_bar.isVisible() else 0
-            anchor = QPoint(self.width() - bar - 14, self.height() - 12)
+            return   # 말할 친구가 안 보이면(위젯 꺼짐) 말풍선 없이 상태 표시줄 안내만
         self.done_stamp.stamp(text, self.animal_key, anchor)
 
     def maybe_first_run_theme(self):
