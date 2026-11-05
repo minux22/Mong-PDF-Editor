@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.14"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.15"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -546,13 +546,14 @@ def attach_paw_bar(progress, key: str):
 
 
 class PawProgressBar(QProgressBar):
-    """진행창용 막대: 고른 동물의 발바닥이 '총총총총' 네 걸음 찍히고 잠깐 쉬었다가,
-    그 옆에서 다시 '총총총총'. 끝까지 가면 처음부터. 그 아래 얇은 진행 막대.
-    한 번의 걸음 묶음 = 4걸음(각 STEP_MS 간격) → 잠깐 머묾 → 함께 사라짐 → 쉼."""
-    STEPS, STEP_MS, HOLD_MS, FADE_MS, REST_MS = 4, 150, 350, 300, 350
-    STRIDE = 17          # 걸음 사이 가로 간격(px) — 아주 가깝게
-    GROUP_GAP = 26       # 다음 묶음은 이만큼 더 떨어져서 시작
+    """진행창용 막대: 고른 동물의 발바닥이 총총 걸어가다가 가끔 멈칫하고 다시 걷는다 (간격·쉬는 시간은 매번 조금씩 랜덤).
+    가장 최근 발자국 4개는 늘 선명하고, 다섯 번째가 찍히는 순간 가장 오래된 것부터 하나씩 흐려지며 사라진다
+    (사라지는 중인 것까지 합쳐 화면에는 최대 6개). 끝까지 가면 처음부터. 그 아래 얇은 진행 막대."""
+    STRIDE = 17          # 걸음 사이 가로 간격(px) — 아주 가깝게 (±2px 흔들림)
     PAW = 18
+    FADE_MS = 420        # 사라지는 데 걸리는 시간
+    KEEP = 4             # 늘 선명하게 남는 발자국 수
+    MAX_SHOWN = 6        # 사라지는 중인 것까지 합친 최대 개수
 
     def __init__(self, key: str, parent=None):
         super().__init__(parent)
@@ -560,12 +561,49 @@ class PawProgressBar(QProgressBar):
         self._paw = QPixmap() if pm.isNull() else pm.scaled(self.PAW * 2, self.PAW * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self._clock = QElapsedTimer()
         self._clock.start()
+        self._steps = []          # [{x, y, born, fade_at(None=안 사라짐)}]
+        self._next_step = 200
+        self._n = 0               # 지금까지 찍은 걸음 수 (왼발/오른발 번갈아)
         self._timer = QTimer(self)
         self._timer.setInterval(33)
-        self._timer.timeout.connect(self.update)
+        self._timer.timeout.connect(self._tick)
         self.setTextVisible(False)
         self.setMinimumWidth(260)
         self.setFixedHeight(54)
+
+    def _tick(self):
+        now = self._clock.elapsed()
+        # 다 사라진 발자국은 정리
+        self._steps = [st for st in self._steps
+                       if st["fade_at"] is None or now < st["fade_at"] + self.FADE_MS]
+        if now >= self._next_step:
+            alive = [st for st in self._steps if st["fade_at"] is None]
+            last_x = alive[-1]["x"] if alive else (self._steps[-1]["x"] if self._steps else None)
+            x = 14 if last_x is None else last_x + self.STRIDE + random.uniform(-2, 2)
+            if x > self.width() - 14:                     # 끝까지 왔으면 남은 걸 지우고 처음부터
+                for i, st in enumerate(alive):
+                    st["fade_at"] = now + i * 60
+                x = 14
+                alive = []
+            self._n += 1
+            y = (13 if self._n % 2 else 27) + random.uniform(-1.5, 1.5)
+            self._steps.append({"x": x, "y": y, "born": now, "fade_at": None,
+                                "rot": 90 + random.uniform(-8, 8)})
+            alive.append(self._steps[-1])
+            while len(alive) > self.KEEP:                 # 다섯 번째가 찍히면 가장 오래된 것부터 흐려지기 시작
+                alive.pop(0)["fade_at"] = now
+            while len(self._steps) > self.MAX_SHOWN:      # 너무 빨리 걸어 6개를 넘으면 가장 오래된 것은 바로 정리
+                self._steps.pop(0)
+            # 다음 걸음까지: 보통은 총총(0.11~0.22초), 가끔 멈칫(0.45~0.95초)
+            r = random.random()
+            if r < 0.16:
+                gap = random.randint(450, 950)
+            elif r < 0.30:
+                gap = random.randint(240, 360)
+            else:
+                gap = random.randint(110, 220)
+            self._next_step = now + gap
+        self.update()
 
     def sizeHint(self):
         return QSize(300, 64)
@@ -587,35 +625,21 @@ class PawProgressBar(QProgressBar):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         w = self.width()
-        # 발자국: 지금 몇 번째 묶음인지, 묶음 안에서 몇 ms 지났는지
+        # 발자국
         if not self._paw.isNull():
-            cycle = self.STEPS * self.STEP_MS + self.HOLD_MS + self.FADE_MS + self.REST_MS
             now = self._clock.elapsed()
-            group, t = divmod(now, cycle)
-            group_w = (self.STEPS - 1) * self.STRIDE + self.GROUP_GAP
-            usable = max(1, w - 24 - (self.STEPS - 1) * self.STRIDE)
-            per_row = max(1, int(usable // group_w) + 1)
-            x0 = 12 + (group % per_row) * group_w
-            appear_end = self.STEPS * self.STEP_MS
-            if t < appear_end + self.HOLD_MS:
-                fade = 1.0
-            elif t < appear_end + self.HOLD_MS + self.FADE_MS:
-                fade = 1.0 - (t - appear_end - self.HOLD_MS) / self.FADE_MS
-            else:
-                fade = 0.0
-            for i in range(self.STEPS):
-                born = i * self.STEP_MS
-                if t < born or fade <= 0.01:
-                    continue
-                u = min(1.0, (t - born) / 120.0)            # 찍히는 순간 살짝 크게 → 제자리
+            for st in self._steps:
+                u = min(1.0, (now - st["born"]) / 120.0)     # 찍히는 순간 살짝 크게 → 제자리
                 sc = 1.15 - 0.15 * u
-                op = min(1.0, u * 1.5) * fade
-                cx = x0 + i * self.STRIDE
-                cy = 12 if i % 2 == 0 else 26                # 왼발·오른발 번갈아
+                op = min(1.0, u * 1.5)
+                if st["fade_at"] is not None and now >= st["fade_at"]:
+                    op *= max(0.0, 1 - (now - st["fade_at"]) / self.FADE_MS)
+                if op <= 0.01:
+                    continue
                 p.save()
                 p.setOpacity(op)
-                p.translate(cx, cy)
-                p.rotate(90)          # 발가락이 오른쪽(가는 방향)을 보게
+                p.translate(st["x"], st["y"])
+                p.rotate(st["rot"])   # 발가락이 오른쪽(가는 방향)을 보게, 걸음마다 살짝 다른 각도
                 s_ = sc * self.PAW / self._paw.width()
                 p.scale(s_, s_)
                 p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
@@ -5342,11 +5366,12 @@ class PDFClickPrinter(QMainWindow):
         if not fw.isHidden():
             # 말풍선 꼬리 끝 = 친구 머리 왼쪽 위쯤 (PetWidget은 그림 둘레에 좌우 20px, 아래 14px 여백)
             head_top = fw.y() + fw.height() - 14 - 76
-            anchor = QPoint(fw.x() + 30, head_top + 14)
+            anchor = QPoint(fw.x() + 8, head_top - 2)       # 그림 왼쪽 위 바깥 (친구와 겹치지 않게)
         elif self.doc is None and not self.empty_view.isHidden():
             ev, pic = self.empty_view, self.empty_pic     # 빈 화면 가운데 친구
             g = pic.geometry().translated(ev.pos()).translated(self.page_container.mapTo(self, QPoint(0, 0)))
-            anchor = QPoint(g.x() + 40, g.y() + 40)
+            head_top = g.y() + g.height() - 14 - 220
+            anchor = QPoint(g.x() + 8, head_top - 2)
         else:
             bar = self.page_progress_bar.width() if self.page_progress_bar.isVisible() else 0
             anchor = QPoint(self.width() - bar - 14, self.height() - 12)
