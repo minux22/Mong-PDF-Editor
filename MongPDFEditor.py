@@ -601,6 +601,8 @@ class ThumbnailPanel(QWidget):
         self.columns = 2  # 기본값: 한 줄에 2매씩 미리보기
         self.thumb_w = PageThumbnailWidget.THUMB_W  # 현재 썸네일 폭(px) — 패널 폭에 맞춰 커지고 작아진다
         self._sharp_w = self.thumb_w  # 썸네일이 실제로(선명하게) 렌더링된 기준 폭
+        self._row_tops = []     # 줄별 윗좌표 (세로형/가로형 혼재 문서는 줄 높이가 제각각)
+        self._row_heights = []
         self._resize_thumb_timer = QTimer(self)
         self._resize_thumb_timer.setSingleShot(True)
         self._resize_thumb_timer.setInterval(120)
@@ -658,14 +660,12 @@ class ThumbnailPanel(QWidget):
         return max(PageThumbnailWidget.MIN_THUMB_W, min(self.MAX_THUMB_W, w))
 
     def _top_row(self) -> int:
-        cell_w, cell_h = self._thumb_cell_size()
-        bar = self.scroll.verticalScrollBar()
-        return max(0, bar.value() - self.GRID_MARGIN) // max(1, cell_h + self.GRID_SPACING)
+        return self._row_of_y(self.scroll.verticalScrollBar().value())
 
     def _restore_top_row(self, row: int):
-        if self._thumb_widgets:
-            _, h = self._thumb_cell_size()
-            self.scroll.verticalScrollBar().setValue(self.GRID_MARGIN + row * (h + self.GRID_SPACING))
+        if self._row_tops:
+            row = max(0, min(row, len(self._row_tops) - 1))
+            self.scroll.verticalScrollBar().setValue(self._row_tops[row] - self.GRID_MARGIN)
 
     def _live_resize_thumbs(self, new_w: int):
         """폭을 드래그하는 동안(실시간): 화면에 보이는 썸네일은 이미 그린 이미지를 늘이거나 줄여 보여주고,
@@ -678,6 +678,7 @@ class ThumbnailPanel(QWidget):
                 t.preview_scale()
             else:
                 t.setFixedSize(*t._canvas_size())
+        self._recompute_rows()
         self._restore_top_row(top_row)
 
     def _apply_thumb_width(self):
@@ -690,6 +691,7 @@ class ThumbnailPanel(QWidget):
             t._rendered = False
             t._src_pixmap = None
             t.setFixedSize(*t._canvas_size())
+        self._recompute_rows()
         self._restore_top_row(top_row)
         first, last = self._visible_index_range()
         for i, t in enumerate(self._thumb_widgets):
@@ -767,6 +769,8 @@ class ThumbnailPanel(QWidget):
         self._build_generation += 1
         my_generation = self._build_generation
         self._pending_build_index = 0
+        self._row_tops = []
+        self._row_heights = []
 
         if not self.win.doc:
             return
@@ -791,21 +795,40 @@ class ThumbnailPanel(QWidget):
             row, col = divmod(idx + self._page_offset, self.columns)
             self.grid_layout.addWidget(thumb, row, col)
         self._pending_build_index = end
+        self._recompute_rows()
         self.sync_selection()
         self.render_visible_thumbnails()  # 지금까지 만들어진 것 중 화면에 보이는 건 바로 렌더링
 
         if self._pending_build_index < total:
             QTimer.singleShot(0, lambda: self._build_next_batch(generation, batch_size))
 
-    def _thumb_cell_size(self):
-        """셀 하나의 크기(폭, 높이)를 계산. setFixedSize는 위젯 생성 즉시 반영되기 때문에
-        (실제 화면 위치를 정하는 layout pass를 기다릴 필요 없이) 바로 믿을 수 있는 값이다.
-        문서 대부분은 페이지 크기가 균일하므로 첫 위젯의 크기를 기준으로 삼는다."""
-        if self._thumb_widgets:
-            w = self._thumb_widgets[0]
-            return w.width(), w.height()
-        base = self.thumb_w + 8
-        return base, base + 52
+    def _recompute_rows(self):
+        """줄마다 높이가 다를 수 있다(세로형/가로형이 섞인 문서). 그래서 '셀 하나 크기 x 줄 수'로
+        위치를 어림하지 않고, 줄별 실제 높이(그 줄 썸네일 중 가장 큰 높이)로 각 줄의 윗좌표를 미리 계산해 둔다.
+        (플레이스홀더도 실제 렌더링과 같은 크기라 렌더링 전에도 정확하다.)"""
+        n = len(self._thumb_widgets)
+        cols = self.columns
+        rows = (n + self._page_offset + cols - 1) // cols if n else 0
+        heights = [0] * rows
+        for i, t in enumerate(self._thumb_widgets):
+            r = (i + self._page_offset) // cols
+            heights[r] = max(heights[r], t.height())
+        if rows and self._page_offset:
+            heights[0] = max(heights[0], self._thumb_widgets[0].height())  # 첫 줄의 빈 칸도 같은 높이
+        tops = []
+        y = self.GRID_MARGIN
+        for h in heights:
+            tops.append(y)
+            y += h + self.GRID_SPACING
+        self._row_heights = heights
+        self._row_tops = tops
+
+    def _row_of_y(self, y: float) -> int:
+        """스크롤 좌표 y가 속한 줄 번호."""
+        import bisect
+        if not self._row_tops:
+            return 0
+        return max(0, min(len(self._row_tops) - 1, bisect.bisect_right(self._row_tops, y) - 1))
 
     def render_visible_thumbnails(self):
         """지금 스크롤 위치(와 위아래 약간의 여유 범위)에 들어오는 썸네일만 실제로 렌더링한다.
@@ -826,28 +849,19 @@ class ThumbnailPanel(QWidget):
                 thumb.ensure_rendered()
 
     def _visible_index_range(self, margin: int = 500):
-        """지금 스크롤 위치(위아래 margin px 여유 포함)에 들어오는 페이지 인덱스 범위 (first, last)."""
-        if not self._thumb_widgets:
+        """지금 스크롤 위치(위아래 margin px 여유 포함)에 들어오는 페이지 인덱스 범위 (first, last).
+        줄 높이가 제각각일 수 있어(가로/세로 혼재) 줄별 윗좌표 표(_row_tops)로 판정한다."""
+        if not self._thumb_widgets or not self._row_tops:
             return 0, -1
-        cell_w, cell_h = self._thumb_cell_size()
-        row_h = cell_h + self.GRID_SPACING
-        if row_h <= 0:
-            return 0, -1
-
         scrollbar = self.scroll.verticalScrollBar()
         viewport_h = self.scroll.viewport().height()
         # margin: 스크롤 중 빈 회색 박스가 잠깐 보이는 걸 줄이기 위해 위아래로 미리 렌더링해두는 범위
-        y_top = scrollbar.value() - margin
-        y_bottom = scrollbar.value() + viewport_h + margin
-
-        first_row = max(0, (y_top - self.GRID_MARGIN)) // row_h
-        last_row = max(0, (y_bottom - self.GRID_MARGIN)) // row_h
-
+        first_row = self._row_of_y(scrollbar.value() - margin)
+        last_row = self._row_of_y(scrollbar.value() + viewport_h + margin)
         total = len(self._thumb_widgets)
-        # idx = row*columns + col - offset 이므로, 행 범위를 페이지 인덱스 범위로 환산
         offset = self._page_offset
-        first_idx = max(0, int(first_row) * self.columns - offset)
-        last_idx = min(total - 1, (int(last_row) + 1) * self.columns - 1 - offset)
+        first_idx = max(0, first_row * self.columns - offset)
+        last_idx = min(total - 1, (last_row + 1) * self.columns - 1 - offset)
         return first_idx, last_idx
 
     def sync_selection(self):
@@ -909,19 +923,20 @@ class ThumbnailPanel(QWidget):
         """문서 뷰에서 페이지를 선택했을 때: 페이지뷰를 스크롤해 그 썸네일이 세로 가운데 오도록 한다."""
         if not (0 <= page_index < len(self._thumb_widgets)):
             return
-        cell_w, cell_h = self._thumb_cell_size()
+        if not self._row_tops:
+            return
         row = (page_index + self._page_offset) // self.columns
-        top = self.GRID_MARGIN + row * (cell_h + self.GRID_SPACING)
+        top, cell_h = self._row_tops[row], self._row_heights[row]
         bar = self.scroll.verticalScrollBar()
         bar.setValue(int(top + cell_h / 2 - self.scroll.viewport().height() / 2))
         self.render_visible_thumbnails()
 
     def _scroll_to_page(self, page_index: int):
-        cell_w, cell_h = self._thumb_cell_size()
-        row_h = cell_h + self.GRID_SPACING
+        if not self._row_tops:
+            return
         row = (page_index + self._page_offset) // self.columns
-        top = self.GRID_MARGIN + row * row_h
-        bottom = top + cell_h
+        top = self._row_tops[row]
+        bottom = top + self._row_heights[row]
         bar = self.scroll.verticalScrollBar()
         view_h = self.scroll.viewport().height()
         if top < bar.value():
@@ -4615,13 +4630,19 @@ class PDFClickPrinter(QMainWindow):
                 if self.current_page not in real_indices:
                     self.current_page = spread_start
 
-                ref_page = self.doc[real_indices[0]]
-                rw_pt, rh_pt = ref_page.rect.width, ref_page.rect.height
-                slot_count = len(real_indices) + (1 if blank_side else 0)
-                max_scale_by_height = avail_h / max(rh_pt, 0.01)
+                # 가로형/세로형이 섞인 문서도 같은 배율 하나로 두 쪽이 모두 들어오도록, 실제로 놓일 모든
+                # 페이지의 폭 합과 가장 큰 높이로 배율을 정한다. (예전에는 첫 쪽 크기만 기준으로 삼아서,
+                # 세로 쪽 옆의 가로 쪽이 칸 밖으로 밀려 잘려 보이지 않았다.)
+                # 빈 칸(표지 공백/마지막 홀수 쪽의 짝)은 함께 놓이는 실제 쪽과 같은 크기로 잡는다.
+                real_sizes = [(self.doc[i].rect.width, self.doc[i].rect.height) for i in real_indices]
+                rw_pt, rh_pt = real_sizes[0] if blank_side == "left" else real_sizes[-1]
+                widths_pt = [w_ for w_, _ in real_sizes] + ([rw_pt] if blank_side else [])
+                max_h_pt = max([h_ for _, h_ in real_sizes] + ([rh_pt] if blank_side else []))
+                slot_count = len(widths_pt)
+                max_scale_by_height = avail_h / max(max_h_pt, 0.01)
                 total_gap = gap * (slot_count - 1)
                 rounding_slack = slot_count * 2
-                scale_by_width = (avail_w - total_gap - rounding_slack) / max(slot_count * rw_pt, 0.01)
+                scale_by_width = (avail_w - total_gap - rounding_slack) / max(sum(widths_pt), 0.01)
                 scale = max(min(max_scale_by_height, scale_by_width), 0.01)
 
                 blank_slot = (None, None, int(rw_pt * scale), int(rh_pt * scale))
