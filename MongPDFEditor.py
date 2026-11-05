@@ -291,6 +291,64 @@ def animal_icon(key: str) -> QIcon:
     return QIcon(canvas)
 
 
+def paint_can_icon(theme: dict, size: int = 68) -> QIcon:
+    """색상 테마 버튼용 페인트 통 그림 (통 안의 페인트와 흘러내린 자국이 그 테마의 포인트 색)."""
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.scale(size / 48.0, size / 48.0)
+    ink = QColor(theme["dim"])
+    acc = QColor(theme["acc"])
+    acc_dark = QColor(_mix(theme["acc"], theme["text"], 0.18))
+    pen = QPen(ink, 2.2)
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    # 손잡이
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawArc(QRectF(11, 4, 26, 22), 0, 180 * 16)
+    # 통 몸체
+    body = QPainterPath()
+    body.moveTo(10, 16)
+    body.lineTo(12, 41)
+    body.quadTo(24, 46, 36, 41)
+    body.lineTo(38, 16)
+    p.setBrush(QColor("#ffffff"))
+    p.drawPath(body)
+    # 통 아래쪽은 페인트 색 띠 (색이 한눈에 보이게)
+    p.save()
+    p.setClipPath(body)
+    p.setPen(Qt.NoPen)
+    p.setBrush(acc)
+    p.drawRect(QRectF(0, 29, 48, 20))
+    p.restore()
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawPath(body)
+    # 통 위 페인트 + 앞으로 흘러내린 자국
+    p.setBrush(acc)
+    p.setPen(QPen(acc_dark, 1.6))
+    p.drawEllipse(QRectF(10, 12, 28, 8))
+    drip = QPainterPath()
+    drip.moveTo(15, 18)
+    drip.cubicTo(15, 24, 16, 28, 18, 28)
+    drip.cubicTo(20, 28, 20, 23, 21, 21)
+    drip.cubicTo(22, 25, 22, 33, 25, 33)
+    drip.cubicTo(28, 33, 27, 24, 29, 21)
+    drip.cubicTo(30, 23, 31, 26, 33, 25)
+    drip.cubicTo(34.5, 24, 34, 20, 34, 18)
+    drip.closeSubpath()
+    p.setPen(Qt.NoPen)
+    p.drawPath(drip)
+    # 테두리 다시 (페인트 위로)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawEllipse(QRectF(10, 12, 28, 8))
+    p.end()
+    return QIcon(pm)
+
+
 def resource_path(relative_path: str) -> str:
     """스크립트로 직접 실행하든, PyInstaller로 빌드된 exe로 실행하든
     같은 방식으로 리소스 파일(예: logo.png)의 실제 경로를 찾아준다."""
@@ -2839,15 +2897,14 @@ class ThemeDialog(QDialog):
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(10)
 
-        lay.addWidget(self._heading("함께할 친구"))
+        lay.addWidget(self._heading("Friends"))
         grid = QGridLayout()
         grid.setSpacing(8)
         self.animal_group = QButtonGroup(self)
         self.animal_btns = {}
         for i, (key, label) in enumerate(ANIMALS):
             b = QToolButton()
-            b.setToolTip(label)      # 이름은 글자 대신 마우스를 올렸을 때만
-            b.setAccessibleName(label)
+            b.setAccessibleName(label)   # 화면에는 그림만 (이름은 화면 낭독기용)
             b.setToolButtonStyle(Qt.ToolButtonIconOnly)
             b.setCheckable(True)
             b.setFixedSize(104, 110)
@@ -2863,20 +2920,24 @@ class ThemeDialog(QDialog):
             self.animal_btns[key] = b
             grid.addWidget(b, i // 6, i % 6)
         lay.addLayout(grid)
-        note = QLabel("시작 화면(스플래시)은 다음 실행부터 바뀝니다.")
+        note = QLabel("※ 스플래시 이미지는 다음 실행부터 바뀝니다.")
         lay.addWidget(note)
         self._note = note
 
         lay.addSpacing(6)
-        lay.addWidget(self._heading("색상 테마"))
+        lay.addWidget(self._heading("Color Theme"))
         row = QHBoxLayout()
         row.setSpacing(8)
         self.color_group = QButtonGroup(self)
         self.color_btns = {}
         for key in THEME_ORDER:
-            b = QPushButton(THEMES[key]["label"])
+            b = QToolButton()
+            b.setText(THEMES[key]["label"])
+            b.setIcon(paint_can_icon(THEMES[key]))
+            b.setIconSize(QPixmap(40, 40).size())
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
             b.setCheckable(True)
-            b.setFixedSize(112, 58)
+            b.setFixedSize(112, 76)
             b.setChecked(key == THEME_KEY)
             b.clicked.connect(lambda _=False, k=key: self._pick_color(k))
             self.color_group.addButton(b)
@@ -2904,7 +2965,7 @@ class ThemeDialog(QDialog):
 
     def _restyle(self):
         T = THEME
-        self._note.setStyleSheet(f"color: {T['dim']};")
+        self._note.setStyleSheet(f"color: {T['dim']}; font-size: 9px;")
         sel_css = f"QPushButton:checked {{ border: 2px solid {T['sel']}; background-color: {T['selBg']}; }}"
         for b in self.animal_btns.values():
             b.setStyleSheet(f"""
@@ -2912,13 +2973,12 @@ class ThemeDialog(QDialog):
                                border-radius: 10px; padding: 4px; font-size: 12px; }}
                 QToolButton:hover {{ background-color: {T['hover']}; }}
             """ + sel_css.replace("QPushButton", "QToolButton"))
-        for key, b in self.color_btns.items():
-            c = THEMES[key]
+        for b in self.color_btns.values():
             b.setStyleSheet(f"""
-                QPushButton {{ color: {c['text']}; background-color: {c['panel']}; font-size: 12px;
-                               border: 1px solid {c['line']}; border-bottom: 14px solid {c['acc']};
-                               border-radius: 10px; padding: 2px 2px; }}
-                QPushButton:checked {{ border: 2px solid {c['sel']}; border-bottom: 14px solid {c['acc']}; }}
+                QToolButton {{ color: {T['text']}; background-color: {T['panel']}; font-size: 12px;
+                               border: 1px solid {T['line']}; border-radius: 10px; padding: 4px 2px; }}
+                QToolButton:hover {{ background-color: {T['hover']}; }}
+                QToolButton:checked {{ border: 2px solid {T['sel']}; background-color: {T['selBg']}; }}
             """)
 
 
