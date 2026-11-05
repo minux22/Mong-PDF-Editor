@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.18"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.19"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -2178,6 +2178,8 @@ class PrintOptionsDialog(QDialog):
 
         # ---- 확인/취소 ----
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("확인")
+        buttons.button(QDialogButtonBox.Cancel).setText("취소")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer_layout.addWidget(buttons)
@@ -3129,7 +3131,7 @@ class HwpToPdfDialog(QDialog):
             self.open_dir_btn.show()
             mw = self.parent()
             if hasattr(mw, "show_done_stamp"):
-                mw.show_done_stamp("변환 완료", host=self)
+                mw.show_done_stamp("변환 완료")   # 말풍선은 창 모서리가 아니라 메인창 친구 옆에
 
     def _merge_results(self, ok_jobs):
         """변환에 성공한 임시 PDF들을 목록 순서대로 이어붙여, 사용자가 고른 위치에 저장한다."""
@@ -3495,9 +3497,6 @@ class ThemeDialog(QDialog):
             self.animal_btns[key] = b
             grid.addWidget(b, i // 6, i % 6)
         lay.addLayout(grid)
-        note = QLabel("※ 스플래시 이미지는 다음 실행부터 바뀝니다.")
-        lay.addWidget(note)
-        self._note = note
 
         lay.addSpacing(6)
         lay.addWidget(self._heading("Color Theme"))
@@ -3550,7 +3549,6 @@ class ThemeDialog(QDialog):
 
     def _restyle(self):
         T = THEME
-        self._note.setStyleSheet(f"color: {T['dim']}; font-size: 9px;")
         self._widget_lbl.setStyleSheet(f"color: {T['dim']}; font-size: 12px;")
         self.widget_switch.update()
         sel_css = f"QPushButton:checked {{ border: 2px solid {T['sel']}; background-color: {T['selBg']}; }}"
@@ -3923,6 +3921,7 @@ class PDFClickPrinter(QMainWindow):
         QShortcut(QKeySequence(Qt.Key_Delete), self, activated=self.delete_selected_pages)
         QShortcut(QKeySequence("Alt+V"), self, activated=self.save_pdf_as)
         QShortcut(QKeySequence("Ctrl+F4"), self, activated=self.close_document)
+        QShortcut(QKeySequence("Ctrl+F"), self, activated=self.focus_search)
         QShortcut(QKeySequence("Ctrl+Q"), self, activated=self.close)
         # (Alt+F4도 Windows가 창 레벨에서 기본으로 처리해주는 표준 단축키라 여전히 동작함)
 
@@ -4927,6 +4926,11 @@ class PDFClickPrinter(QMainWindow):
         self.page_input.clear()
 
     # ---------- 텍스트 검색 ----------
+    def focus_search(self):
+        """Ctrl+F: 커서를 곧바로 검색란으로 옮기고, 이미 적힌 검색어는 선택해 바로 덮어쓸 수 있게 한다."""
+        self.search_input.setFocus(Qt.ShortcutFocusReason)
+        self.search_input.selectAll()
+
     def find_next_match(self):
         """검색창에서 Enter — 지금 위치 다음(문서 끝까지 가면 처음으로 순환)의 첫 매치를 찾아 이동한다.
         전체 문서를 미리 다 훑어서 목록으로 만들어두지 않고, 브라우저의 Ctrl+F처럼 그때그때
@@ -5415,15 +5419,9 @@ class PDFClickPrinter(QMainWindow):
         self.main_menu.fade_enabled = True    # 친구(빈 화면 가운데·오른쪽 아래 위젯): 페이드인/아웃
         self.main_menu.popup(pos)
 
-    def show_done_stamp(self, text: str, host=None):
-        """작업이 끝났음을 알리는 앞발 도장. 위젯이 보이면 그 왼쪽 옆, 아니면 창 오른쪽 아래.
-        host: 대화상자 위에서 끝난 경우 그 대화상자 (가려지지 않게 그 위에 찍음)"""
-        if host is not None and host is not self:
-            st = getattr(host, "_done_stamp", None)
-            if st is None:
-                st = host._done_stamp = DoneStamp(host)
-            st.stamp(text, self.animal_key, QPoint(host.width() - 18, host.height() - 52))
-            return
+    def show_done_stamp(self, text: str):
+        """작업이 끝났음을 알리는 말풍선. 위젯이 보이면 그 왼쪽 옆, 아니면 창 오른쪽 아래.
+        (별도 대화상자에서 작업이 끝나도 늘 메인창의 친구 옆에 나온다)"""
         fw = self.friend_widget
         if not fw.isHidden():
             # 말풍선 꼬리 끝 = 친구 머리 왼쪽 위, 그림과 늘 같은 간격 (동물마다 따로 계산)
@@ -5582,11 +5580,12 @@ class PDFClickPrinter(QMainWindow):
         title = QLabel(f"<b style='font-size:15px'>{APP_TITLE}</b><br>버전 {APP_VERSION}")
         title.setAlignment(Qt.AlignCenter)
         lay.addWidget(title)
-        desc = QLabel("PyQt5 + PyMuPDF 기반 PDF 뷰어/페이지 편집기 (GPL-3.0)")
+        desc = QLabel("PDF 뷰어/페이지 편집기 (GPL-3.0) by 민준기•한효진")
         desc.setAlignment(Qt.AlignCenter)
         desc.setStyleSheet(f"color: {THEME['dim']};")
         lay.addWidget(desc)
         btns = QDialogButtonBox(QDialogButtonBox.Ok)
+        btns.button(QDialogButtonBox.Ok).setText("확인")
         btns.accepted.connect(dlg.accept)
         btns.setCenterButtons(True)
         lay.addWidget(btns)
@@ -6799,6 +6798,23 @@ def _apply_fixed_palette(app: QApplication):
     apply_app_theme(app)
 
 
+def _write_startup_timing(marks):
+    """시작 시간 측정 결과를 임시 폴더의 MongPDFEditor_startup.txt에 남긴다 (실패해도 무시).
+    구간별로 '시작 후 몇 초'와 '앞 단계 대비 걸린 시간'을 적는다."""
+    try:
+        import tempfile
+        path = os.path.join(tempfile.gettempdir(), "MongPDFEditor_startup.txt")
+        prev = 0.0
+        lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
+        for name, t in marks:
+            lines.append(f"{t:6.2f}초  (+{t - prev:5.2f})  {name}")
+            prev = t
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+    except Exception:
+        pass
+
+
 def main():
     _install_crash_handler()
     app = QApplication(sys.argv)
@@ -6808,14 +6824,24 @@ def main():
     # 검사로 추정)을 우회하려고, 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을
     # 줄인다. SplashCard 자체가 플랫폼에 따라 투명/불투명을 알아서 선택하므로 항상
     # 띄워도 안전하다.
+    _t0 = time.time()
+    _marks = []   # 시작 시간 측정용 (임시): (구간 이름, 시작 후 경과 초)
+
+    def _mark(name):
+        _marks.append((name, time.time() - _t0))
+
     splash = SplashCard()
     splash.show()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
+    _mark("스플래시 표시")
     splash.play_intro()  # 동물 로고가 통 튀어 올라 착지하고 한 번 깜빡 (약 1.4초)
     splash_shown_at = time.time()
+    _mark("스플래시 애니메이션 끝")
 
     win = PDFClickPrinter()
+    _mark("메인창 생성(PDFClickPrinter()) 끝")
     win.show()
+    _mark("win.show() 끝")
 
     # 스플래시 최소 표시 시간에는 사실 두 가지 목적이 섞여 있다:
     #  1) 리눅스 등 컴포지터가 실제로 한 프레임을 그릴 시간을 벌어주는 것(기술적 안전장치,
@@ -6848,6 +6874,8 @@ def main():
     fade_loop.exec_()
 
     splash.close()
+    _mark("스플래시 대기+페이드아웃 끝")
+    _write_startup_timing(_marks)
     QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
     sys.exit(app.exec_())
