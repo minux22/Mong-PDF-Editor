@@ -253,11 +253,9 @@ set_theme(DEFAULT_THEME)
 #  animals/<키>_body.png : 글자 없는 몸통 그림 → 창 아이콘, 프로그램 정보, 문서를 열기 전 빈 화면
 #  (파일이 없으면 예전처럼 logo.png / app_icon.png / 도형 로고로 대신한다)
 # ======================================================================
-ANIMALS = [
+ANIMALS = [   # 설정창에 보이는 동물 (슈나우저·프렌치 불독·삼색 고양이·러시안 블루는 숨김, 그림 파일은 남겨 둠)
     ("pomeranian", "포메라니안"), ("maltese", "말티즈"), ("golden_retriever", "골든 리트리버"),
-    ("schnauzer", "슈나우저"), ("french_bulldog", "프렌치 불독"), ("calico_cat", "삼색 고양이"),
-    ("white_cat", "흰 고양이"), ("tabby_cat", "치즈 태비"), ("russian_blue_cat", "러시안 블루"),
-    ("black_cat", "검은 고양이"),
+    ("white_cat", "흰 고양이"), ("tabby_cat", "치즈 태비"), ("black_cat", "검은 고양이"),
 ]
 ANIMAL_LABELS = dict(ANIMALS)
 DEFAULT_ANIMAL = "pomeranian"
@@ -2841,26 +2839,29 @@ class ThemeDialog(QDialog):
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(10)
 
-        lay.addWidget(self._heading("캐릭터"))
+        lay.addWidget(self._heading("함께할 친구"))
         grid = QGridLayout()
         grid.setSpacing(8)
         self.animal_group = QButtonGroup(self)
         self.animal_btns = {}
         for i, (key, label) in enumerate(ANIMALS):
             b = QToolButton()
-            b.setText(label)
-            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setToolTip(label)      # 이름은 글자 대신 마우스를 올렸을 때만
+            b.setAccessibleName(label)
+            b.setToolButtonStyle(Qt.ToolButtonIconOnly)
             b.setCheckable(True)
-            b.setFixedSize(112, 124)
+            b.setFixedSize(104, 110)
             pix = animal_pixmap(key, "body")
             if not pix.isNull():
                 b.setIcon(QIcon(pix))
-                b.setIconSize(pix.size().scaled(78, 78, Qt.KeepAspectRatio))
+                b.setIconSize(pix.size().scaled(90, 90, Qt.KeepAspectRatio))
+            else:
+                b.setText(label)
             b.setChecked(key == main_win.animal_key)
             b.clicked.connect(lambda _=False, k=key: self._pick_animal(k))
             self.animal_group.addButton(b)
             self.animal_btns[key] = b
-            grid.addWidget(b, i // 5, i % 5)
+            grid.addWidget(b, i // 6, i % 6)
         lay.addLayout(grid)
         note = QLabel("시작 화면(스플래시)은 다음 실행부터 바뀝니다.")
         lay.addWidget(note)
