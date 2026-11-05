@@ -3440,11 +3440,11 @@ class PDFClickPrinter(QMainWindow):
 
         # 위젯: 고른 친구가 창 오른쪽 아래에 늘 떠 있고, 누르면 메뉴가 열림 (메뉴 > 테마...에서 켜고 끔)
         self.friend_widget_on = self.settings.value("friend_widget", True, type=bool)
-        self.friend_widget = PetWidget(84, hop=True, parent=self)
+        # (문서가 없을 땐 빈 화면 가운데의 동물이 대신하므로, 문서를 열었을 때만 보임)
+        self.friend_widget = PetWidget(76, hop=True, parent=self)
         self.friend_widget.set_animal(self.animal_key)
-        self.friend_widget.setToolTip("")
         self.friend_widget.clicked.connect(self._open_menu_from_friend)
-        self.friend_widget.setVisible(self.friend_widget_on and self.friend_widget.has_image())
+        self.friend_widget.hide()
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
         self.wide_hint_label = QLabel("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
@@ -4479,6 +4479,7 @@ class PDFClickPrinter(QMainWindow):
         self.side_panel.show()
         self.bookmark_toggle_btn.show()
         self.empty_view.hide()
+        self._refresh_friend_widget()
         if has_bookmarks:
             self.bookmark_toggle_btn.setText("‹")
             self.splitter.setSizes([self._bookmark_saved_width, self._fixed_page_width])
@@ -4957,20 +4958,29 @@ class PDFClickPrinter(QMainWindow):
         self._apply_animal_icon()
         self._update_empty_view()
         self.friend_widget.set_animal(key)
-        self._position_friend_widget()
+        self._refresh_friend_widget()
 
     def set_friend_widget(self, on: bool):
         self.friend_widget_on = bool(on)
         self.settings.setValue("friend_widget", self.friend_widget_on)
-        self.friend_widget.setVisible(self.friend_widget_on and self.friend_widget.has_image())
+        self._refresh_friend_widget()
+
+    def _refresh_friend_widget(self):
+        """위젯은 스위치가 켜져 있고 문서가 열려 있을 때만 보인다."""
+        fw = getattr(self, "friend_widget", None)
+        if fw is None:
+            return
+        fw.setVisible(self.friend_widget_on and self.doc is not None and fw.has_image())
         self._position_friend_widget()
 
     def _position_friend_widget(self):
-        """창 오른쪽 아래 (페이지 진행 막대·스크롤바를 피해서), 항상 다른 위젯들 위에."""
+        """창 오른쪽 아래 모서리에 바짝 붙여서 (오른쪽 끝 페이지 막대만 비켜서), 항상 다른 위젯들 위에.
+        PetWidget은 그림 둘레에 여백(좌우 20px, 발 아래 14px)이 있으므로 그만큼 밖으로 내보낸다."""
         fw = getattr(self, "friend_widget", None)
         if fw is None or fw.isHidden():
             return
-        fw.move(self.width() - fw.width() - 26, self.height() - fw.height() - 6)
+        bar = self.page_progress_bar.width() if self.page_progress_bar.isVisible() else 0
+        fw.move(self.width() - fw.width() + 20 - bar - 4, self.height() - fw.height() + 14 - 4)
         fw.raise_()
 
     def _open_menu_from_friend(self):
@@ -5002,6 +5012,7 @@ class PDFClickPrinter(QMainWindow):
         lbl = getattr(self, "empty_view", None)
         if lbl is None:
             return
+        self._refresh_friend_widget()
         if self.doc is not None:
             lbl.hide()
             return
