@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.09"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.10"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6315,7 +6315,10 @@ class SplashCard(QWidget):
         self._pad_top, self._pad_bottom = (40, 22) if self._animated else (0, 0)
         self.setFixedSize(self._pixmap.width() + (24 if self._animated else 0),
                           self._pixmap.height() + self._pad_top + self._pad_bottom)
-        self._pop_t = 1.0          # 등장 애니메이션 진행도 (1 = 끝난 상태)
+        # 등장 애니메이션 진행도 (0 = 아직 안 보임, 1 = 끝난 상태).
+        # 동물 로고면 0에서 시작해야 함 — 1로 두면 show() 직후 첫 화면에 로고가 다 그려졌다가
+        # play_intro()가 0으로 되돌리면서 사라져, 한 번 깜빡이는 것처럼 보인다.
+        self._pop_t = 0.0 if self._animated else 1.0
         self._blink = False
         self._center_on_screen()
 
