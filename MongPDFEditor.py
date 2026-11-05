@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.01"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.02"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3436,6 +3436,7 @@ class PDFClickPrinter(QMainWindow):
         ev_layout.setContentsMargins(0, 0, 0, 0)
         ev_layout.setSpacing(12)
         self.empty_pic = PetWidget(220, hop=True)
+        self.empty_pic.clicked.connect(lambda: self._open_menu_from_friend(self.empty_pic, below=True))
         ev_layout.addWidget(self.empty_pic, 0, Qt.AlignHCenter)
 
         # 위젯: 고른 친구가 창 오른쪽 아래에 늘 떠 있고, 누르면 메뉴가 열림 (메뉴 > 테마...에서 켜고 끔)
@@ -3443,7 +3444,7 @@ class PDFClickPrinter(QMainWindow):
         # (문서가 없을 땐 빈 화면 가운데의 동물이 대신하므로, 문서를 열었을 때만 보임)
         self.friend_widget = PetWidget(76, hop=True, parent=self)
         self.friend_widget.set_animal(self.animal_key)
-        self.friend_widget.clicked.connect(self._open_menu_from_friend)
+        self.friend_widget.clicked.connect(lambda: self._open_menu_from_friend(self.friend_widget))
         self.friend_widget.hide()
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
@@ -4983,12 +4984,15 @@ class PDFClickPrinter(QMainWindow):
         fw.move(self.width() - fw.width() + 20 - bar - 4, self.height() - fw.height() + 14 - 4)
         fw.raise_()
 
-    def _open_menu_from_friend(self):
-        """위젯을 누르면 메뉴를 위젯 바로 위(오른쪽 맞춤)에 띄운다."""
+    def _open_menu_from_friend(self, fw, below: bool = False):
+        """친구를 누르면 메뉴를 띄운다.
+        오른쪽 아래 위젯: 위젯 바로 위(오른쪽 맞춤) / 빈 화면 가운데 친구: 그림 바로 아래(가운데 맞춤)."""
         self._sync_menu_actions_enabled()
-        fw = self.friend_widget
         hint = self.main_menu.sizeHint()
-        pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
+        if below:
+            pos = fw.mapToGlobal(QPoint((fw.width() - hint.width()) // 2, fw.height() - 6))
+        else:
+            pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
         self.main_menu.popup(pos)
 
     def maybe_first_run_theme(self):
