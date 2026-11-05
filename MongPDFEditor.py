@@ -57,12 +57,12 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
-    QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QIcon, QFont, QPalette,
+    QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QIcon, QFont, QPalette, QFontMetrics,
     QDesktopServices, QCursor
 )
 from PyQt5.QtCore import (
     Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
-    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize
+    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize, pyqtProperty
 )
 from PyQt5.QtPrintSupport import QPrinter, QPrinterInfo, QPrintDialog, QAbstractPrintDialog, QPrintEngine
 
@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.11"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.12"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -523,8 +523,9 @@ def attach_paw_bar(progress, key: str):
 
 
 class PawProgressBar(QProgressBar):
-    """진행창용 막대: 고른 동물의 발바닥이 왼쪽에서 오른쪽으로 콩콩 찍히고, 그 아래 얇은 진행 막대."""
-    STEPS, PERIOD_MS = 8, 2400
+    """진행창용 막대: 고른 동물의 발바닥 4개가 왼쪽에서 오른쪽으로 콩콩 찍혔다가 확실히 사라지고,
+    그 아래 얇은 진행 막대."""
+    STEPS, PERIOD_MS, GAP_MS = 4, 2400, 330
 
     def __init__(self, key: str, parent=None):
         super().__init__(parent)
@@ -564,8 +565,9 @@ class PawProgressBar(QProgressBar):
             now = self._clock.elapsed()
             span = w - 24
             for i in range(self.STEPS):
-                t = ((now - i * 240) % self.PERIOD_MS) / self.PERIOD_MS
-                op, sc = _keyframes(t, [(0, 0, 0.4), (0.06, 1, 1.1), (0.10, 1, 1), (0.55, 1, 1), (0.80, 0, 1), (1, 0, 1)])
+                t = ((now - i * self.GAP_MS) % self.PERIOD_MS) / self.PERIOD_MS
+                # 찍힘(0~8%) → 잠깐 머묾 → 45~65% 사이에 완전히 사라짐 → 다음 차례까지 비어 있음
+                op, sc = _keyframes(t, [(0, 0, 0.4), (0.06, 1, 1.12), (0.10, 1, 1), (0.42, 1, 1), (0.62, 0, 0.92), (1, 0, 0.92)])
                 if op <= 0.01:
                     continue
                 cx = 12 + span * i / (self.STEPS - 1)
@@ -2983,6 +2985,9 @@ class HwpToPdfDialog(QDialog):
         self._refresh_state()
         if ok and not self._fatal:
             self.open_dir_btn.show()
+            mw = self.parent()
+            if hasattr(mw, "show_done_stamp"):
+                mw.show_done_stamp("변환 완료", host=self)
 
     def _merge_results(self, ok_jobs):
         """변환에 성공한 임시 PDF들을 목록 순서대로 이어붙여, 사용자가 고른 위치에 저장한다."""
@@ -3125,6 +3130,156 @@ class ImageExportDialog(QDialog):
 
     def get_dpi(self) -> int:
         return int(self.dpi_combo.currentData())
+
+
+class DoneStamp(QWidget):
+    """작업이 끝났을 때 '저장 완료' 같은 안내와 그 아래 앞발 도장을 '콩' 찍었다가 사라지게 하는 표시.
+    (부모 창 위에 떠 있는 투명한 작은 위젯, 클릭은 통과)"""
+    TOTAL_MS = 1900
+    PAW = 38
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._text = ""
+        self._paw = QPixmap()
+        self._clock = QElapsedTimer()
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self.hide()
+
+    def stamp(self, text: str, key: str, anchor: QPoint):
+        """anchor: 부모 좌표에서 도장 '오른쪽 아래' 끝이 올 위치."""
+        pm = animal_pixmap(key, "paw")
+        self._paw = QPixmap() if pm.isNull() else pm.scaled(self.PAW * 2, self.PAW * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._text = text
+        f = QFont(self.font())
+        f.setBold(True)
+        f.setPixelSize(12)
+        self._font = f
+        tw = QFontMetrics(f).horizontalAdvance(text) + 20
+        w = max(tw, self.PAW + 30) + 8
+        h = 22 + 6 + int(self.PAW * 1.5)
+        self.resize(w, h)
+        self.move(anchor.x() - w, anchor.y() - h)
+        self._clock.start()
+        self.show()
+        self.raise_()
+        self._timer.start()
+
+    def _tick(self):
+        if self._clock.elapsed() >= self.TOTAL_MS:
+            self._timer.stop()
+            self.hide()
+            return
+        self.update()
+
+    def paintEvent(self, e):
+        T = THEME
+        t = self._clock.elapsed() / self.TOTAL_MS
+        (op,) = _keyframes(t, [(0, 0), (0.08, 1), (0.75, 1), (1, 0)])
+        (sc,) = _keyframes(t, [(0, 1.9), (0.12, 0.88), (0.20, 1.06), (0.28, 1), (1, 1)])
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(op)
+        # 안내 (위)
+        p.setFont(self._font)
+        tw = QFontMetrics(self._font).horizontalAdvance(self._text) + 20
+        pill = QRectF((self.width() - tw) / 2, 0, tw, 22)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(T["acc"]))
+        p.drawRoundedRect(pill, 11, 11)
+        p.setPen(QColor(T["accInk"]))
+        p.drawText(pill, Qt.AlignCenter, self._text)
+        # 앞발 도장 (아래, 살짝 기울여 '콩')
+        if not self._paw.isNull():
+            cx, cy = self.width() / 2, 22 + 6 + self.PAW * 0.75
+            p.translate(cx, cy)
+            p.rotate(-14)
+            p.scale(sc * self.PAW / self._paw.width(), sc * self.PAW / self._paw.width())
+            p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
+        p.end()
+
+
+class DropHint(QWidget):
+    """PDF/한글 파일을 창 위로 끌고 왔을 때: 반투명 바탕 + 점선 테두리 + 큰 앞발 + '여기에 놓으면 열려요'."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._paw = QPixmap()
+        self._key = None
+        self._op = 0.0
+        self._anim = QPropertyAnimation(self, b"hintOpacity", self)
+        self._anim.setDuration(180)
+        self._anim.finished.connect(lambda: self.hide() if self._op <= 0.01 else None)
+        self.hide()
+
+    def _get_op(self):
+        return self._op
+
+    def _set_op(self, v):
+        self._op = v
+        self.update()
+
+    hintOpacity = pyqtProperty(float, _get_op, _set_op)
+
+    def show_for(self, key: str):
+        if key != self._key:
+            pm = animal_pixmap(key, "paw")
+            self._paw = QPixmap() if pm.isNull() else pm.scaled(150, 150, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            self._key = key
+        self.setGeometry(self.parentWidget().rect())
+        self.show()
+        self.raise_()
+        self._anim.stop()
+        self._anim.setStartValue(self._op)
+        self._anim.setEndValue(1.0)
+        self._anim.start()
+
+    def hide_soft(self):
+        if self.isHidden():
+            return
+        self._anim.stop()
+        self._anim.setStartValue(self._op)
+        self._anim.setEndValue(0.0)
+        self._anim.start()
+
+    def paintEvent(self, e):
+        T = THEME
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(self._op)
+        r = QRectF(self.rect()).adjusted(12, 12, -12, -12)
+        p.setBrush(QColor(T["selBg"]) if not T["selBg"].startswith("rgba") else _qcolor_rgba(T["selBg"]))
+        pen = QPen(QColor(T["sel"]), 2, Qt.DashLine)
+        p.setPen(pen)
+        p.drawRoundedRect(r, 12, 12)
+        cx, cy = r.center().x(), r.center().y() - 16
+        sc = 0.9 + 0.1 * self._op
+        if not self._paw.isNull():
+            p.save()
+            p.setOpacity(self._op * 0.55)
+            p.translate(cx, cy)
+            p.scale(sc, sc)
+            p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
+            p.restore()
+        f = QFont(self.font())
+        f.setBold(True)
+        f.setPixelSize(15)
+        p.setFont(f)
+        p.setPen(QColor(T["text"]))
+        p.drawText(QRectF(r.left(), cy + 84, r.width(), 24), Qt.AlignCenter, "여기에 놓으면 열려요")
+        p.end()
+
+
+def _qcolor_rgba(css: str) -> QColor:
+    """'rgba(r, g, b, a)' (a는 0~255 정수) → QColor"""
+    nums = [int(float(x)) for x in css[css.index("(") + 1:css.index(")")].split(",")]
+    return QColor(*nums[:4])
 
 
 class SwitchButton(QAbstractButton):
@@ -3547,6 +3702,8 @@ class PDFClickPrinter(QMainWindow):
         self.friend_widget.set_animal(self.animal_key)
         self.friend_widget.clicked.connect(lambda: self._open_menu_from_friend(self.friend_widget))
         self.friend_widget.hide()
+        self.done_stamp = DoneStamp(self)             # 작업 완료 도장 (오른쪽 아래 친구 옆)
+        self.drop_hint = DropHint(self.page_container)  # 파일을 끌어올 때 표시
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
         self.wide_hint_label = QLabel("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
@@ -4307,14 +4464,26 @@ class PDFClickPrinter(QMainWindow):
         # (그 사이 다른 문서로 바뀌었다면 이 안내는 더 이상 맞지 않으니 띄우지 않는다)
         msg = f"{total}개 파일, 총 {len(new_doc)}쪽을 병합했습니다 — 저장하려면 Ctrl+S"
         QTimer.singleShot(400, lambda: self.status_label.setText(msg) if self.doc is new_doc else None)
+        QTimer.singleShot(450, lambda: self.show_done_stamp("병합 완료") if self.doc is new_doc else None)
 
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
         if urls and any(u.toLocalFile().lower().endswith(".pdf") or is_hwp_path(u.toLocalFile())
                         for u in urls):
             event.acceptProposedAction()
+            self.empty_view.hide()          # 빈 화면 가운데 친구와 겹치지 않게 잠깐 숨김
+            self.drop_hint.show_for(self.animal_key)
+
+    def _end_drop_hint(self):
+        self.drop_hint.hide_soft()
+        QTimer.singleShot(200, self._update_empty_view)   # (문서가 없으면) 가운데 친구 다시 보이기
+
+    def dragLeaveEvent(self, event):
+        self._end_drop_hint()
+        super().dragLeaveEvent(event)
 
     def dropEvent(self, event):
+        self._end_drop_hint()
         urls = event.mimeData().urls()
         event.acceptProposedAction()
         # 한글 파일이 섞여 있으면 그쪽을 먼저 처리한다(PDF로 변환해서 문서로 연다)
@@ -4427,6 +4596,7 @@ class PDFClickPrinter(QMainWindow):
                 QApplication.restoreOverrideCursor()
             msg = f"'{os.path.basename(hwp_path)}'를 PDF로 변환했습니다 — 저장하려면 Ctrl+S"
             QTimer.singleShot(400, lambda: self.status_label.setText(msg) if self.doc is new_doc else None)
+            QTimer.singleShot(450, lambda: self.show_done_stamp("변환 완료") if self.doc is new_doc else None)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)  # 문서는 메모리에서 열었으므로 임시 파일은 바로 지워도 됨
 
@@ -4934,6 +5104,7 @@ class PDFClickPrinter(QMainWindow):
             self._update_window_title()
             self._sync_menu_actions_enabled()
             self.status_label.setText(f"저장 완료 ({os.path.basename(target)})")
+            self.show_done_stamp("저장 완료")
         except Exception as e:
             # 실패했으면 쓰다 만 임시 파일이 원본 옆에 남지 않도록 치운다
             try:
@@ -5098,6 +5269,23 @@ class PDFClickPrinter(QMainWindow):
             pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
         self.main_menu.fade_enabled = True    # 친구(빈 화면 가운데·오른쪽 아래 위젯): 페이드인/아웃
         self.main_menu.popup(pos)
+
+    def show_done_stamp(self, text: str, host=None):
+        """작업이 끝났음을 알리는 앞발 도장. 위젯이 보이면 그 왼쪽 옆, 아니면 창 오른쪽 아래.
+        host: 대화상자 위에서 끝난 경우 그 대화상자 (가려지지 않게 그 위에 찍음)"""
+        if host is not None and host is not self:
+            st = getattr(host, "_done_stamp", None)
+            if st is None:
+                st = host._done_stamp = DoneStamp(host)
+            st.stamp(text, self.animal_key, QPoint(host.width() - 14, host.height() - 56))
+            return
+        fw = self.friend_widget
+        if not fw.isHidden():
+            anchor = QPoint(fw.x() + 14, fw.y() + fw.height() - 10)
+        else:
+            bar = self.page_progress_bar.width() if self.page_progress_bar.isVisible() else 0
+            anchor = QPoint(self.width() - bar - 14, self.height() - 12)
+        self.done_stamp.stamp(text, self.animal_key, anchor)
 
     def maybe_first_run_theme(self):
         """처음 실행했을 때만 테마 설정창(Friends / Color Theme)을 먼저 보여준다."""
@@ -5780,9 +5968,11 @@ class PDFClickPrinter(QMainWindow):
 
         if len(pages_to_print) == 1:
             self.status_label.setText(f"{pages_to_print[0] + 1}쪽 인쇄 완료")
+            self.show_done_stamp("인쇄 완료")
         else:
             page_list_str = ", ".join(str(p + 1) for p in pages_to_print)
             self.status_label.setText(f"{len(pages_to_print)}쪽 인쇄 완료 ({page_list_str})")
+            self.show_done_stamp("인쇄 완료")
 
     def open_print_dialog(self):
         if not self.doc:
@@ -5891,6 +6081,7 @@ class PDFClickPrinter(QMainWindow):
         if failed:
             msg += f" — 실패: {', '.join(str(p) for p in failed)}쪽"
         self.status_label.setText(msg)
+        self.show_done_stamp("이미지 저장 완료")
 
     def _get_page_words(self, page_idx: int):
         """해당 페이지의 단어별 (x0,y0,x1,y1,text,block_no,line_no)를 PDF pt 좌표로 반환(캐시됨).
@@ -6104,6 +6295,7 @@ class PDFClickPrinter(QMainWindow):
             self.status_label.setText("인쇄가 취소되었습니다")
         else:
             self.status_label.setText(f"{len(pages)}쪽 인쇄 완료 ({printer_name})")
+            self.show_done_stamp("인쇄 완료")
 
 
 def _rounded_rect_path(x, y, w, h, r):
