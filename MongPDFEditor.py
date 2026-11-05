@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.06"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.07"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -412,10 +412,8 @@ class PetWidget(QWidget):
         p.end()
 
 
-def install_menu_fade(menu, ms_in: int = 300, ms_out: int = 380):
-    """메뉴가 나타날 때 서서히 밝아지고(페이드인), 사라질 때 서서히 흐려지게(페이드아웃) 한다.
-    사라질 때는 메뉴 자체를 붙잡아 두면 클릭·단축키 처리가 꼬일 수 있어서, 메뉴는 원래대로 바로 닫고
-    닫히기 직전 모습을 찍은 '잔상' 창을 그 자리에 잠깐 띄워 흐려지게 만든다.
+def install_menu_fade(menu, ms_in: int = 600):
+    """메뉴가 나타날 때 서서히 밝아지게(페이드인) 한다. (사라질 때의 페이드아웃은 FadeMenu가 맡음)
 
     주의: Windows는 '메뉴 애니메이션' 시스템 설정을 따라 Qt가 자체 효과(위에서 펼쳐지기/페이드)를
     먼저 보여준 뒤 진짜 메뉴로 바꿔 끼우는데, 이때 한 프레임 깜빡이고 우리 페이드인도 덮어쓴다.
@@ -436,32 +434,46 @@ def install_menu_fade(menu, ms_in: int = 300, ms_out: int = 380):
         menu.setWindowOpacity(0.0)
         anim_in.start()
 
-    def on_hide():
-        # (aboutToHide가 올 때 메뉴는 이미 숨김 상태지만, 위치와 모습은 그대로 찍을 수 있다)
-        if menu.geometry().isEmpty():
-            return
-        shot = menu.grab()
-        ghost = QLabel()
-        ghost.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
-        ghost.setAttribute(Qt.WA_TranslucentBackground)
-        ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
-        ghost.setAttribute(Qt.WA_ShowWithoutActivating)
-        ghost.setAttribute(Qt.WA_DeleteOnClose)
-        ghost.setStyleSheet("background: transparent; border: none;")
-        ghost.setPixmap(shot)
-        ghost.setGeometry(menu.geometry())
-        ghost.setWindowOpacity(menu.windowOpacity())
-        ghost.show()
-        anim = QPropertyAnimation(ghost, b"windowOpacity", ghost)
-        anim.setDuration(ms_out)
-        anim.setStartValue(ghost.windowOpacity())
-        anim.setEndValue(0.0)
-        anim.setEasingCurve(QEasingCurve.InCubic)
-        anim.finished.connect(ghost.close)
-        anim.start()
-
     menu.aboutToShow.connect(on_show)
-    menu.aboutToHide.connect(on_hide)
+
+
+class FadeMenu(QMenu):
+    """사라질 때 페이드아웃하는 메뉴.
+    메뉴가 닫히기 '직전에' 같은 자리·같은 모습의 잔상 창을 먼저 띄워 두고 진짜 메뉴를 닫는다.
+    (닫힌 '뒤에' 잔상을 띄우면 그 사이 한 프레임 동안 아무것도 없어서 깜빡임이 생긴다)
+    잔상 창은 한 번만 만들어 두고 계속 다시 쓴다 — 새 창을 만들면 화면에 뜨기까지 시간이 걸려서."""
+
+    def __init__(self, parent=None, ms_out: int = 380):
+        super().__init__(parent)
+        self._ms_out = ms_out
+        self._ghost = QLabel()
+        self._ghost.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        self._ghost.setAttribute(Qt.WA_TranslucentBackground)
+        self._ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._ghost.setAttribute(Qt.WA_ShowWithoutActivating)
+        self._ghost.setStyleSheet("background: transparent; border: none;")
+        self._ghost.winId()
+        self._ghost_anim = QPropertyAnimation(self._ghost, b"windowOpacity", self._ghost)
+        self._ghost_anim.setDuration(ms_out)
+        self._ghost_anim.setEndValue(0.0)
+        self._ghost_anim.setEasingCurve(QEasingCurve.InCubic)
+        self._ghost_anim.finished.connect(self._ghost.hide)
+
+    def setVisible(self, visible):
+        if not visible and self.isVisible() and not self.geometry().isEmpty():
+            g = self._ghost
+            self._ghost_anim.stop()
+            g.setPixmap(self.grab())
+            g.setGeometry(self.geometry())
+            g.setWindowOpacity(self.windowOpacity())
+            g.show()
+            g.raise_()
+            g.repaint()          # 잔상이 실제로 그려진 다음에
+            super().setVisible(False)   # 진짜 메뉴를 닫는다
+            self._ghost_anim.setStartValue(g.windowOpacity())
+            self._ghost_anim.start()
+            return
+        super().setVisible(visible)
 
 
 def attach_paw_bar(progress, key: str):
@@ -3311,7 +3323,7 @@ class PDFClickPrinter(QMainWindow):
         self.menu_btn.clicked.connect(self._show_main_menu)
         top_bar.addWidget(self.menu_btn)
 
-        self.main_menu = QMenu(self)
+        self.main_menu = FadeMenu(self)
         install_menu_fade(self.main_menu)  # 나타날 때·사라질 때 부드럽게
         self.open_action = self.main_menu.addAction("PDF 열기\tCtrl+O", self.open_pdf)
         self.save_action = self.main_menu.addAction("저장하기\tCtrl+S", self.save_pdf)
