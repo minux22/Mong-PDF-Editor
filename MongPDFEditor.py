@@ -51,7 +51,7 @@ from PyQt5.QtWidgets import (
     QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
-    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QActionGroup
+    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
@@ -82,15 +82,15 @@ APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 
 #    sel 선택한 쪽의 테두리 / selBg 선택 배경(반투명)
 # ======================================================================
 THEMES = {
-    "gray": {"label": "그레이 오트밀 (무채색)", "bg": "#f4f4f3", "bg2": "#e8e8e6", "panel": "#fcfcfb", "panel2": "#efefed",
+    "gray": {"label": "그레이 오트밀", "bg": "#f4f4f3", "bg2": "#e8e8e6", "panel": "#fcfcfb", "panel2": "#efefed",
              "line": "#dcdcd9", "text": "#262626", "dim": "#6b6b68", "acc": "#d3d3d0", "accInk": "#222222",
              "sel": "#5a5a58", "selBg": "rgba(110, 110, 108, 36)"},
     "cream": {"label": "크림 버터", "bg": "#f6f3ee", "bg2": "#ebe6dd", "panel": "#fffdf9", "panel2": "#f2eee7",
               "line": "#ddd5c9", "text": "#2b2620", "dim": "#7a6f62", "acc": "#f7c983", "accInk": "#4a2e05",
               "sel": "#e8a93f", "selBg": "rgba(247, 201, 131, 77)"},
     "mint": {"label": "민트 라떼", "bg": "#f4f4ee", "bg2": "#e8ebe2", "panel": "#fffdf9", "panel2": "#eff2ea",
-             "line": "#d9ddcf", "text": "#26302b", "dim": "#66736b", "acc": "#7fcfae", "accInk": "#123b2e",
-             "sel": "#3a8a6f", "selBg": "rgba(127, 207, 174, 71)"},
+             "line": "#d9ddcf", "text": "#26302b", "dim": "#66736b", "acc": "#b3e3cd", "accInk": "#123b2e",
+             "sel": "#3a8a6f", "selBg": "rgba(179, 227, 205, 90)"},
     "blue": {"label": "블루베리 밀크", "bg": "#f3f6fb", "bg2": "#e6ecf5", "panel": "#fdfeff", "panel2": "#edf1f8",
              "line": "#d6deeb", "text": "#232a35", "dim": "#66707f", "acc": "#8fb9ec", "accInk": "#14304f",
              "sel": "#3f74b8", "selBg": "rgba(143, 185, 236, 71)"},
@@ -245,6 +245,52 @@ def apply_app_theme(app):
 
 
 set_theme(DEFAULT_THEME)
+
+
+# ======================================================================
+#  동물 캐릭터 (메뉴 > 테마에서 선택)
+#  animals/<키>_logo.png : 'MONG PDF EDITOR' 글자가 있는 그림 → 시작 스플래시
+#  animals/<키>_body.png : 글자 없는 몸통 그림 → 창 아이콘, 프로그램 정보, 문서를 열기 전 빈 화면
+#  (파일이 없으면 예전처럼 logo.png / app_icon.png / 도형 로고로 대신한다)
+# ======================================================================
+ANIMALS = [
+    ("pomeranian", "포메라니안"), ("maltese", "말티즈"), ("golden_retriever", "골든 리트리버"),
+    ("schnauzer", "슈나우저"), ("french_bulldog", "프렌치 불독"), ("calico_cat", "삼색 고양이"),
+    ("white_cat", "흰 고양이"), ("tabby_cat", "치즈 태비"), ("russian_blue_cat", "러시안 블루"),
+    ("black_cat", "검은 고양이"),
+]
+ANIMAL_LABELS = dict(ANIMALS)
+DEFAULT_ANIMAL = "pomeranian"
+ANIMAL_DIR = "animals"
+
+
+def saved_animal() -> str:
+    key = QSettings("MongPDFEditor", "MongPDFEditor").value("animal", DEFAULT_ANIMAL)
+    return key if key in ANIMAL_LABELS else DEFAULT_ANIMAL
+
+
+def animal_pixmap(key: str, kind: str) -> QPixmap:
+    """kind: 'logo'(글자 있음) 또는 'body'(글자 없음). 파일이 없으면 빈 QPixmap."""
+    for folder in (ANIMAL_DIR, os.path.join("assets", ANIMAL_DIR)):  # 빌드본은 animals/, 저장소는 assets/animals/
+        path = resource_path(os.path.join(folder, f"{key}_{kind}.png"))
+        if os.path.isfile(path):
+            return QPixmap(path)
+    return QPixmap()
+
+
+def animal_icon(key: str) -> QIcon:
+    """몸통 그림을 정사각형 캔버스 가운데에 놓아 창 아이콘으로 쓴다 (비율 유지)."""
+    pix = animal_pixmap(key, "body")
+    if pix.isNull():
+        path = resource_path(APP_ICON_FILENAME)
+        return QIcon(path) if os.path.isfile(path) else QIcon()
+    side = max(pix.width(), pix.height())
+    canvas = QPixmap(side, side)
+    canvas.fill(Qt.transparent)
+    p = QPainter(canvas)
+    p.drawPixmap((side - pix.width()) // 2, (side - pix.height()) // 2, pix)
+    p.end()
+    return QIcon(canvas)
 
 
 def resource_path(relative_path: str) -> str:
@@ -2784,13 +2830,103 @@ class ImageExportDialog(QDialog):
         return int(self.dpi_combo.currentData())
 
 
+class ThemeDialog(QDialog):
+    """메뉴 > 테마: 위쪽에서 동물 캐릭터, 아래쪽에서 색상 테마를 고른다. 누르는 즉시 적용된다."""
+
+    def __init__(self, main_win):
+        super().__init__(main_win)
+        self.main_win = main_win
+        self.setWindowTitle("테마")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(18, 16, 18, 14)
+        lay.setSpacing(10)
+
+        lay.addWidget(self._heading("캐릭터"))
+        grid = QGridLayout()
+        grid.setSpacing(8)
+        self.animal_group = QButtonGroup(self)
+        self.animal_btns = {}
+        for i, (key, label) in enumerate(ANIMALS):
+            b = QToolButton()
+            b.setText(label)
+            b.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            b.setCheckable(True)
+            b.setFixedSize(112, 124)
+            pix = animal_pixmap(key, "body")
+            if not pix.isNull():
+                b.setIcon(QIcon(pix))
+                b.setIconSize(pix.size().scaled(78, 78, Qt.KeepAspectRatio))
+            b.setChecked(key == main_win.animal_key)
+            b.clicked.connect(lambda _=False, k=key: self._pick_animal(k))
+            self.animal_group.addButton(b)
+            self.animal_btns[key] = b
+            grid.addWidget(b, i // 5, i % 5)
+        lay.addLayout(grid)
+        note = QLabel("시작 화면(스플래시)은 다음 실행부터 바뀝니다.")
+        lay.addWidget(note)
+        self._note = note
+
+        lay.addSpacing(6)
+        lay.addWidget(self._heading("색상 테마"))
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.color_group = QButtonGroup(self)
+        self.color_btns = {}
+        for key in THEME_ORDER:
+            b = QPushButton(THEMES[key]["label"])
+            b.setCheckable(True)
+            b.setFixedSize(112, 58)
+            b.setChecked(key == THEME_KEY)
+            b.clicked.connect(lambda _=False, k=key: self._pick_color(k))
+            self.color_group.addButton(b)
+            self.color_btns[key] = b
+            row.addWidget(b)
+        lay.addLayout(row)
+
+        btns = QDialogButtonBox(QDialogButtonBox.Close)
+        btns.rejected.connect(self.reject)
+        btns.button(QDialogButtonBox.Close).setText("닫기")
+        lay.addWidget(btns)
+        self._restyle()
+
+    def _heading(self, text):
+        lbl = QLabel(text)
+        lbl.setStyleSheet("font-weight: bold; font-size: 13px;")
+        return lbl
+
+    def _pick_animal(self, key):
+        self.main_win.change_animal(key)
+
+    def _pick_color(self, key):
+        self.main_win.change_theme(key)
+        self._restyle()
+
+    def _restyle(self):
+        T = THEME
+        self._note.setStyleSheet(f"color: {T['dim']};")
+        sel_css = f"QPushButton:checked {{ border: 2px solid {T['sel']}; background-color: {T['selBg']}; }}"
+        for b in self.animal_btns.values():
+            b.setStyleSheet(f"""
+                QToolButton {{ color: {T['text']}; background-color: {T['panel']}; border: 1px solid {T['line']};
+                               border-radius: 10px; padding: 4px; font-size: 12px; }}
+                QToolButton:hover {{ background-color: {T['hover']}; }}
+            """ + sel_css.replace("QPushButton", "QToolButton"))
+        for key, b in self.color_btns.items():
+            c = THEMES[key]
+            b.setStyleSheet(f"""
+                QPushButton {{ color: {c['text']}; background-color: {c['panel']}; font-size: 12px;
+                               border: 1px solid {c['line']}; border-bottom: 14px solid {c['acc']};
+                               border-radius: 10px; padding: 2px 2px; }}
+                QPushButton:checked {{ border: 2px solid {c['sel']}; border-bottom: 14px solid {c['acc']}; }}
+            """)
+
+
 class PDFClickPrinter(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_TITLE)
-        icon_path = resource_path(APP_ICON_FILENAME)
-        if os.path.isfile(icon_path):
-            self.setWindowIcon(QIcon(icon_path))
+        self.animal_key = saved_animal()
+        self._apply_animal_icon()
         self.doc = None
         self.current_page = 0
         self._row_anchor = 0  # 여러 페이지가 나열될 때 줄의 시작 페이지(클릭 선택과 별개로 유지)
@@ -2888,17 +3024,7 @@ class PDFClickPrinter(QMainWindow):
         self.merge_action = self.main_menu.addAction("PDF 병합...\tCtrl+M", self.merge_multiple_pdfs)
         self.export_image_action = self.main_menu.addAction("이미지로 내보내기...\tCtrl+E", self.open_image_export_dialog)
         self.main_menu.addSeparator()
-        self.theme_menu = QMenu("테마", self.main_menu)
-        self.theme_actions = {}
-        theme_group = QActionGroup(self.theme_menu)
-        for key in THEME_ORDER:
-            act = self.theme_menu.addAction(THEMES[key]["label"])
-            act.setCheckable(True)
-            act.setChecked(key == THEME_KEY)
-            theme_group.addAction(act)
-            act.triggered.connect(lambda _=False, k=key: self.change_theme(k))
-            self.theme_actions[key] = act
-        self.main_menu.addMenu(self.theme_menu)
+        self.theme_action = self.main_menu.addAction("테마...", self.open_theme_dialog)
         self.about_action = self.main_menu.addAction("프로그램 정보", self.show_about)
         self.main_menu.addSeparator()
         self.close_doc_action = self.main_menu.addAction("문서 닫기\tCtrl+F4", self.close_document)
@@ -3055,6 +3181,20 @@ class PDFClickPrinter(QMainWindow):
         self.bookmark_toggle_btn.setFocusPolicy(Qt.NoFocus)
         self.bookmark_toggle_btn.hide()  # 문서를 열기 전까지는 숨김
 
+        # 문서를 열기 전 빈 화면 가운데에 보이는 동물 그림 + 안내 (클릭·드롭은 그대로 아래로 통과)
+        self.empty_view = QWidget(self.page_container)
+        self.empty_view.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.empty_view.setStyleSheet("background: transparent;")
+        ev_layout = QVBoxLayout(self.empty_view)
+        ev_layout.setContentsMargins(0, 0, 0, 0)
+        ev_layout.setSpacing(12)
+        self.empty_pic = QLabel()
+        self.empty_pic.setAlignment(Qt.AlignCenter)
+        self.empty_text = QLabel("PDF 파일을 끌어다 놓거나, 메뉴 ▸ PDF 열기 (Ctrl+O)")
+        self.empty_text.setAlignment(Qt.AlignCenter)
+        ev_layout.addWidget(self.empty_pic)
+        ev_layout.addWidget(self.empty_text)
+
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
         self.wide_hint_label = QLabel("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
         self.wide_hint_label.setAlignment(Qt.AlignCenter)
@@ -3167,6 +3307,8 @@ class PDFClickPrinter(QMainWindow):
             # 사용자가 창 자체를 직접 리사이즈한 경우엔 PDF 뷰 폭 기준값을 갱신
             self._fixed_page_width = self.splitter.sizes()[1]
         self._position_bookmark_toggle()
+        if not self.doc:
+            QTimer.singleShot(0, self._update_empty_view)  # 레이아웃이 크기를 확정한 뒤 가운데로
         if self.doc:
             # 크기 조절이 계속되는 동안은 다시 그리지 않고, 120ms간 조용하면 그때 한 번만 그림
             self._resize_render_timer.start(120)
@@ -3233,6 +3375,7 @@ class PDFClickPrinter(QMainWindow):
         btn.move(0, y)
         btn.raise_()
         self._position_wide_hint()
+        self._update_empty_view()
 
     def _position_wide_hint(self):
         label = self.wide_hint_label
@@ -4081,6 +4224,7 @@ class PDFClickPrinter(QMainWindow):
         #  "패널이 지금 실제로 펼쳐져 있는가"를 정확히 판단해서 불필요한 썸네일 생성을 피할 수 있다)
         self.side_panel.show()
         self.bookmark_toggle_btn.show()
+        self.empty_view.hide()
         if has_bookmarks:
             self.bookmark_toggle_btn.setText("‹")
             self.splitter.setSizes([self._bookmark_saved_width, self._fixed_page_width])
@@ -4502,6 +4646,7 @@ class PDFClickPrinter(QMainWindow):
         self.page_area.label.resize(0, 0)
         self.status_label.setText("PDF를 열어주세요")
         self.setWindowTitle(APP_TITLE)
+        self._update_empty_view()
         self._sync_menu_actions_enabled()
 
     # ---------- 상단 [메뉴] 드롭다운 ----------
@@ -4538,6 +4683,7 @@ class PDFClickPrinter(QMainWindow):
         self.page_area.apply_theme()
         self.bookmark_tree.apply_theme()
         self.thumbnail_panel.apply_theme()
+        self._update_empty_view()
         if getattr(self, "doc", None) is not None:
             self.render_current_page()
 
@@ -4547,8 +4693,46 @@ class PDFClickPrinter(QMainWindow):
         apply_app_theme(QApplication.instance())
         self.settings.setValue("theme", THEME_KEY)
         self.apply_theme_styles()
-        for k, act in self.theme_actions.items():
-            act.setChecked(k == THEME_KEY)
+
+    def change_animal(self, key: str):
+        """테마 설정창에서 동물을 골랐을 때: 아이콘·빈 화면은 바로, 스플래시는 다음 실행부터."""
+        if key not in ANIMAL_LABELS:
+            return
+        self.animal_key = key
+        self.settings.setValue("animal", key)
+        self._apply_animal_icon()
+        self._update_empty_view()
+
+    def _apply_animal_icon(self):
+        icon = animal_icon(self.animal_key)
+        if not icon.isNull():
+            self.setWindowIcon(icon)
+            QApplication.instance().setWindowIcon(icon)
+
+    def open_theme_dialog(self):
+        ThemeDialog(self).exec_()
+
+    def _update_empty_view(self):
+        """문서를 열기 전 빈 화면: 페이지 영역 가운데에 동물 그림 + 안내 문구."""
+        lbl = getattr(self, "empty_view", None)
+        if lbl is None:
+            return
+        if self.doc is not None:
+            lbl.hide()
+            return
+        pix = animal_pixmap(self.animal_key, "body")
+        if not pix.isNull():
+            pix = pix.scaledToHeight(min(pix.height(), 220), Qt.SmoothTransformation)
+            self.empty_pic.setPixmap(pix)
+            self.empty_pic.show()
+        else:
+            self.empty_pic.hide()
+        self.empty_text.setStyleSheet(f"color: {THEME['dim']}; background: transparent; font-size: 13px;")
+        lbl.adjustSize()
+        lbl.move(max(0, (self.page_container.width() - lbl.width()) // 2),
+                 max(0, (self.page_container.height() - lbl.height()) // 2 - 20))
+        lbl.show()
+        lbl.raise_()
 
     def _sync_menu_actions_enabled(self):
         has_doc = self.doc is not None
@@ -4650,10 +4834,29 @@ class PDFClickPrinter(QMainWindow):
         return composite, regions
 
     def show_about(self):
-        QMessageBox.information(
-            self, "프로그램 정보",
-            f"{APP_TITLE}\n버전 {APP_VERSION}\n\nPyQt5 + PyMuPDF 기반 PDF 뷰어/페이지 편집기 (GPL-3.0)"
-        )
+        dlg = QDialog(self)
+        dlg.setWindowTitle("프로그램 정보")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(28, 22, 28, 18)
+        lay.setSpacing(10)
+        pix = animal_pixmap(self.animal_key, "body")
+        if not pix.isNull():
+            pic = QLabel()
+            pic.setPixmap(pix.scaledToHeight(min(pix.height(), 160), Qt.SmoothTransformation))
+            pic.setAlignment(Qt.AlignCenter)
+            lay.addWidget(pic)
+        title = QLabel(f"<b style='font-size:15px'>{APP_TITLE}</b><br>버전 {APP_VERSION}")
+        title.setAlignment(Qt.AlignCenter)
+        lay.addWidget(title)
+        desc = QLabel("PyQt5 + PyMuPDF 기반 PDF 뷰어/페이지 편집기 (GPL-3.0)")
+        desc.setAlignment(Qt.AlignCenter)
+        desc.setStyleSheet(f"color: {THEME['dim']};")
+        lay.addWidget(desc)
+        btns = QDialogButtonBox(QDialogButtonBox.Ok)
+        btns.accepted.connect(dlg.accept)
+        btns.setCenterButtons(True)
+        lay.addWidget(btns)
+        dlg.exec_()
 
     def render_current_page(self):
         if not self.doc:
@@ -5574,6 +5777,9 @@ def build_splash_pixmap() -> QPixmap:
     모습은 logo.png 자체에서 온전히 결정됨). 파일이 없으면 아래의 도형 기반 로고로
     자동 대체된다 — 파일을 아직 안 올려두셨어도 항상 정상 동작.
     """
+    animal_logo = animal_pixmap(saved_animal(), "logo")
+    if not animal_logo.isNull():
+        return animal_logo
     external_path = resource_path(LOGO_PNG_FILENAME)
     if os.path.isfile(external_path):
         external_pix = QPixmap(external_path)
