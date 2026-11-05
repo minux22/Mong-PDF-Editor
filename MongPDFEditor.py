@@ -38,6 +38,8 @@ Mong PDF Editor  (버전 1.01)
 """
 
 import sys
+import math
+import random
 import time
 import os
 import traceback
@@ -60,7 +62,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtCore import (
     Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
-    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal
+    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize
 )
 from PyQt5.QtPrintSupport import QPrinter, QPrinterInfo, QPrintDialog, QAbstractPrintDialog, QPrintEngine
 
@@ -289,6 +291,201 @@ def animal_icon(key: str) -> QIcon:
     p.drawPixmap((side - pix.width()) // 2, (side - pix.height()) // 2, pix)
     p.end()
     return QIcon(canvas)
+
+
+# ======================================================================
+#  동물 애니메이션 (그림 한 장을 통째로 움직이는 방식)
+#    · 숨쉬기: 아주 살짝 커졌다 작아졌다 (3.2초 주기)
+#    · 깜빡: 3~5.2초마다 눈 감은 그림(<동물>_body_closed.png)을 0.13초 보여줌, 4번에 1번은 두 번 연속
+#    · 콩: 6.5초마다 제자리에서 한 번 뛰기     · 갸웃: 그림을 누르면 좌우로 기울었다 돌아옴
+# ======================================================================
+def _keyframes(t: float, frames):
+    """frames: [(시각 0~1, 값...), ...]. 구간마다 부드럽게(smoothstep) 이어서 값 튜플을 돌려준다."""
+    t = max(0.0, min(1.0, t))
+    for (t0, *v0), (t1, *v1) in zip(frames, frames[1:]):
+        if t <= t1:
+            u = 0.0 if t1 == t0 else (t - t0) / (t1 - t0)
+            u = u * u * (3 - 2 * u)
+            return tuple(a + (b - a) * u for a, b in zip(v0, v1))
+    return tuple(frames[-1][1:])
+
+
+# (시각, 위로 이동 px, 가로 배율, 세로 배율, 그림자 배율)
+HOP_FRAMES = [(0, 0, 1, 1, 1), (0.18, 0, 1.06, 0.90, 1), (0.45, 34, 0.97, 1.04, 0.6),
+              (0.72, 0, 1.07, 0.92, 1.1), (0.86, 0, 0.99, 1.02, 1), (1, 0, 1, 1, 1)]
+TILT_FRAMES = [(0, 0), (0.25, -9), (0.55, 7), (0.80, -2), (1, 0)]           # (시각, 회전 각도)
+# 스플래시 등장: (시각, 아래로 이동 px, 가로 배율, 세로 배율, 불투명도)
+POP_FRAMES = [(0, 90, 0.6, 0.6, 0), (0.45, -22, 1.04, 0.98, 1), (0.62, 0, 1.08, 0.90, 1),
+              (0.76, -6, 0.98, 1.03, 1), (1, 0, 1, 1, 1)]
+
+
+class PetWidget(QWidget):
+    """동물 그림이 숨쉬고, 깜빡이고, 가끔 콩 뛰고, 누르면 갸웃하는 위젯."""
+    HOP_MS, TILT_MS, BLINK_MS = 750, 900, 130
+
+    def __init__(self, height: int = 220, hop: bool = True, parent=None):
+        super().__init__(parent)
+        self._h = height
+        self._hop_enabled = hop
+        self._open = self._closed = QPixmap()
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._hop_at = self._tilt_at = -10 ** 9
+        self._blink_until = 0
+        self._next_blink = 2500
+        self._next_hop = 6500
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._tick)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def set_animal(self, key: str):
+        def scaled(pm):
+            return pm if pm.isNull() else pm.scaledToHeight(min(pm.height(), self._h), Qt.SmoothTransformation)
+        self._open = scaled(animal_pixmap(key, "body"))
+        self._closed = scaled(animal_pixmap(key, "body_closed"))
+        w = self._open.width() if not self._open.isNull() else 0
+        h = self._open.height() if not self._open.isNull() else 0
+        self.setFixedSize(w + 40, h + 56 if self._hop_enabled else h + 24)  # 위로 뛰는 여유 + 그림자 자리
+        self.update()
+
+    def has_image(self) -> bool:
+        return not self._open.isNull()
+
+    def showEvent(self, e):
+        self._timer.start()
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self._timer.stop()
+        super().hideEvent(e)
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self._tilt_at = self._clock.elapsed()
+        super().mousePressEvent(e)
+
+    def _tick(self):
+        now = self._clock.elapsed()
+        if now >= self._next_blink:
+            self._blink_until = now + self.BLINK_MS
+            double = random.random() < 0.25
+            self._next_blink = now + (self.BLINK_MS + 160 if double else random.randint(3000, 5200))
+        busy = now - self._tilt_at < self.TILT_MS
+        if self._hop_enabled and now >= self._next_hop:
+            if not busy:
+                self._hop_at = now
+            self._next_hop = now + 6500
+        self.update()
+
+    def paintEvent(self, e):
+        if self._open.isNull():
+            return
+        now = self._clock.elapsed()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setRenderHint(QPainter.Antialiasing)
+        pw, ph = self._open.width(), self._open.height()
+        base_x, base_y = self.width() / 2, self.height() - 14   # 발 아래 가운데
+        lift, sx, sy, shadow = 0.0, 1.0, 1.0, 1.0
+        angle = 0.0
+        if now - self._hop_at < self.HOP_MS:
+            lift, sx, sy, shadow = _keyframes((now - self._hop_at) / self.HOP_MS, HOP_FRAMES)
+        elif now - self._tilt_at < self.TILT_MS:
+            (angle,) = _keyframes((now - self._tilt_at) / self.TILT_MS, TILT_FRAMES)
+        else:
+            b = (1 - math.cos(now / 3200.0 * 2 * math.pi)) / 2      # 숨쉬기 0→1→0
+            sx, sy, shadow = 1 + 0.025 * b, 1 - 0.025 * b, 1 + 0.04 * b
+        # 그림자
+        sw = pw * 0.55 * shadow
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 34))
+        p.drawEllipse(QRectF(base_x - sw / 2, base_y - 6, sw, 12))
+        # 그림 (발 아래 가운데를 기준으로 늘이고 기울임)
+        p.translate(base_x, base_y - lift)
+        p.rotate(angle)
+        p.scale(sx, sy)
+        pm = self._closed if (now < self._blink_until and not self._closed.isNull()) else self._open
+        p.drawPixmap(QPointF(-pw / 2, -ph), pm)
+        p.end()
+
+
+def attach_paw_bar(progress, key: str):
+    """QProgressDialog의 기본 막대를 발자국 막대로 바꾼다 (바꾸면 범위가 0~100으로 초기화되므로 되살림)."""
+    mn, mx, val = progress.minimum(), progress.maximum(), progress.value()
+    progress.setBar(PawProgressBar(key))
+    progress.setRange(mn, mx)
+    if val >= mn:
+        progress.setValue(val)
+    progress.setMinimumWidth(340)
+
+
+class PawProgressBar(QProgressBar):
+    """진행창용 막대: 고른 동물의 발바닥이 왼쪽에서 오른쪽으로 콩콩 찍히고, 그 아래 얇은 진행 막대."""
+    STEPS, PERIOD_MS = 8, 2400
+
+    def __init__(self, key: str, parent=None):
+        super().__init__(parent)
+        pm = animal_pixmap(key, "paw")
+        self._paw = QPixmap() if pm.isNull() else pm.scaled(22, 22, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._clock = QElapsedTimer()
+        self._clock.start()
+        self._timer = QTimer(self)
+        self._timer.setInterval(33)
+        self._timer.timeout.connect(self.update)
+        self.setTextVisible(False)
+        self.setMinimumWidth(260)
+        self.setFixedHeight(64)
+
+    def sizeHint(self):
+        return QSize(300, 64)
+
+    def minimumSizeHint(self):
+        return QSize(260, 64)
+
+    def showEvent(self, e):
+        self._timer.start()
+        super().showEvent(e)
+
+    def hideEvent(self, e):
+        self._timer.stop()
+        super().hideEvent(e)
+
+    def paintEvent(self, e):
+        T = THEME
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        w = self.width()
+        # 발자국
+        if not self._paw.isNull():
+            now = self._clock.elapsed()
+            span = w - 24
+            for i in range(self.STEPS):
+                t = ((now - i * 240) % self.PERIOD_MS) / self.PERIOD_MS
+                op, sc = _keyframes(t, [(0, 0, 0.4), (0.06, 1, 1.1), (0.10, 1, 1), (0.55, 1, 1), (0.80, 0, 1), (1, 0, 1)])
+                if op <= 0.01:
+                    continue
+                cx = 12 + span * i / (self.STEPS - 1)
+                cy = 14 if i % 2 == 0 else 32
+                p.save()
+                p.setOpacity(op)
+                p.translate(cx, cy)
+                p.rotate(90)          # 발가락이 오른쪽(가는 방향)을 보게
+                p.scale(sc, sc)
+                p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
+                p.restore()
+        # 진행 막대 (끝을 알 수 없는 작업이면 막대 없이 발자국만)
+        track = QRectF(0, self.height() - 8, w, 6)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(T["bg2"]))
+        p.drawRoundedRect(track, 3, 3)
+        if self.maximum() > self.minimum():
+            frac = (self.value() - self.minimum()) / (self.maximum() - self.minimum())
+            if frac > 0:
+                p.setBrush(QColor(T["sel"] if THEME_KEY == "gray" else T["acc"]))
+                p.drawRoundedRect(QRectF(0, track.y(), max(6.0, w * frac), 6), 3, 3)
+        p.end()
 
 
 def resource_path(relative_path: str) -> str:
@@ -3196,16 +3393,15 @@ class PDFClickPrinter(QMainWindow):
 
         # 문서를 열기 전 빈 화면 가운데에 보이는 동물 그림 + 안내 (클릭·드롭은 그대로 아래로 통과)
         self.empty_view = QWidget(self.page_container)
-        self.empty_view.setAttribute(Qt.WA_TransparentForMouseEvents)
         self.empty_view.setStyleSheet("background: transparent;")
         ev_layout = QVBoxLayout(self.empty_view)
         ev_layout.setContentsMargins(0, 0, 0, 0)
         ev_layout.setSpacing(12)
-        self.empty_pic = QLabel()
-        self.empty_pic.setAlignment(Qt.AlignCenter)
+        self.empty_pic = PetWidget(220, hop=True)
         self.empty_text = QLabel("PDF 파일을 끌어다 놓거나, 메뉴 ▸ PDF 열기 (Ctrl+O)")
         self.empty_text.setAlignment(Qt.AlignCenter)
-        ev_layout.addWidget(self.empty_pic)
+        self.empty_text.setAttribute(Qt.WA_TransparentForMouseEvents)
+        ev_layout.addWidget(self.empty_pic, 0, Qt.AlignHCenter)
         ev_layout.addWidget(self.empty_text)
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
@@ -3910,6 +4106,7 @@ class PDFClickPrinter(QMainWindow):
         total = len(entries)
         progress = QProgressDialog("병합 준비 중...", "취소", 0, total + 1, self)
         progress.setWindowTitle("PDF 병합")
+        attach_paw_bar(progress, self.animal_key)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(400)
         progress.setValue(0)
@@ -4022,6 +4219,7 @@ class PDFClickPrinter(QMainWindow):
         progress = QProgressDialog("한글 문서를 PDF로 변환하는 중...", "취소", 0,
                                    len(jobs) if len(jobs) > 1 else 0, self)
         progress.setWindowTitle("HWP-PDF 변환")
+        attach_paw_bar(progress, self.animal_key)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(0)
         progress.setAutoClose(False)
@@ -4733,13 +4931,10 @@ class PDFClickPrinter(QMainWindow):
         if self.doc is not None:
             lbl.hide()
             return
-        pix = animal_pixmap(self.animal_key, "body")
-        if not pix.isNull():
-            pix = pix.scaledToHeight(min(pix.height(), 220), Qt.SmoothTransformation)
-            self.empty_pic.setPixmap(pix)
-            self.empty_pic.show()
-        else:
-            self.empty_pic.hide()
+        if self.empty_pic.property("animal") != self.animal_key:
+            self.empty_pic.set_animal(self.animal_key)
+            self.empty_pic.setProperty("animal", self.animal_key)
+        self.empty_pic.setVisible(self.empty_pic.has_image())
         self.empty_text.setStyleSheet(f"color: {THEME['dim']}; background: transparent; font-size: 13px;")
         lbl.adjustSize()
         lbl.move(max(0, (self.page_container.width() - lbl.width()) // 2),
@@ -4852,12 +5047,10 @@ class PDFClickPrinter(QMainWindow):
         lay = QVBoxLayout(dlg)
         lay.setContentsMargins(28, 22, 28, 18)
         lay.setSpacing(10)
-        pix = animal_pixmap(self.animal_key, "body")
-        if not pix.isNull():
-            pic = QLabel()
-            pic.setPixmap(pix.scaledToHeight(min(pix.height(), 160), Qt.SmoothTransformation))
-            pic.setAlignment(Qt.AlignCenter)
-            lay.addWidget(pic)
+        pet = PetWidget(160, hop=False)
+        pet.set_animal(self.animal_key)
+        if pet.has_image():
+            lay.addWidget(pet, 0, Qt.AlignHCenter)
         title = QLabel(f"<b style='font-size:15px'>{APP_TITLE}</b><br>버전 {APP_VERSION}")
         title.setAlignment(Qt.AlignCenter)
         lay.addWidget(title)
@@ -5374,6 +5567,7 @@ class PDFClickPrinter(QMainWindow):
         # 보이고 뭐가 되고 있는지 알 수 없다는 문제가 있었다.
         progress = QProgressDialog("인쇄 준비 중...", "취소", 0, len(pages_to_print), self)
         progress.setWindowTitle("인쇄")
+        attach_paw_bar(progress, self.animal_key)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(700)
         progress.setValue(0)
@@ -5467,6 +5661,7 @@ class PDFClickPrinter(QMainWindow):
 
         progress = QProgressDialog("이미지로 저장하는 중...", "취소", 0, len(targets), self)
         progress.setWindowTitle("이미지로 내보내기")
+        attach_paw_bar(progress, self.animal_key)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(400)
 
@@ -5674,6 +5869,7 @@ class PDFClickPrinter(QMainWindow):
         total_steps = ((len(pages) + 1) // 2) if two_up else len(pages)
         progress = QProgressDialog("인쇄 준비 중...", "취소", 0, total_steps, self)
         progress.setWindowTitle("인쇄")
+        attach_paw_bar(progress, self.animal_key)
         progress.setWindowModality(Qt.WindowModal)
         progress.setMinimumDuration(700)
         progress.setValue(0)
@@ -5951,8 +6147,43 @@ class SplashCard(QWidget):
         if self._use_translucent:
             self.setAttribute(Qt.WA_TranslucentBackground)
         self._pixmap = build_splash_pixmap()
-        self.setFixedSize(self._pixmap.size())
+        key = saved_animal()
+        closed = animal_pixmap(key, "logo_closed") if not animal_pixmap(key, "logo").isNull() else QPixmap()
+        self._closed = closed if (not closed.isNull() and closed.size() == self._pixmap.size()) else QPixmap()
+        self._animated = not animal_pixmap(key, "logo").isNull()   # 동물 로고일 때만 톡 튀어나오는 등장
+        # 튀어 오를 때 위로 넘치는 자리(위)와 바닥 그림자 자리(아래)
+        self._pad_top, self._pad_bottom = (40, 22) if self._animated else (0, 0)
+        self.setFixedSize(self._pixmap.width() + (24 if self._animated else 0),
+                          self._pixmap.height() + self._pad_top + self._pad_bottom)
+        self._pop_t = 1.0          # 등장 애니메이션 진행도 (1 = 끝난 상태)
+        self._blink = False
         self._center_on_screen()
+
+    def play_intro(self):
+        """아래에서 통 튀어 올라 착지 → 잠깐 뒤 한 번 깜빡. 끝날 때까지(약 1.4초) 기다렸다 돌아온다."""
+        if not self._animated:
+            return
+        POP_MS, BLINK_AT, BLINK_MS = 1100, 1250, 130
+        clock = QElapsedTimer()
+        clock.start()
+        loop = QEventLoop()
+        timer = QTimer()
+        timer.setInterval(16)
+
+        def tick():
+            ms = clock.elapsed()
+            self._pop_t = min(1.0, ms / POP_MS)
+            self._blink = BLINK_AT <= ms < BLINK_AT + BLINK_MS
+            self.update()
+            if ms >= BLINK_AT + BLINK_MS + 60:
+                timer.stop()
+                loop.quit()
+        timer.timeout.connect(tick)
+        self._pop_t = 0.0
+        timer.start()
+        loop.exec_()
+        self._pop_t, self._blink = 1.0, False
+        self.update()
 
     def _center_on_screen(self):
         screen = QApplication.primaryScreen()
@@ -5967,7 +6198,25 @@ class SplashCard(QWidget):
         painter = QPainter(self)
         if not self._use_translucent:
             painter.fillRect(self.rect(), QColor("white"))
-        painter.drawPixmap(0, 0, self._pixmap)
+        if not self._animated:
+            painter.drawPixmap(0, 0, self._pixmap)
+            return
+        painter.setRenderHint(QPainter.SmoothPixmapTransform)
+        painter.setRenderHint(QPainter.Antialiasing)
+        drop, sx, sy, op = _keyframes(self._pop_t, POP_FRAMES)
+        pw, ph = self._pixmap.width(), self._pixmap.height()
+        base_x, base_y = self.width() / 2, self._pad_top + ph
+        # 바닥 그림자 (튀어 오르는 동안은 작고 옅게)
+        sh = max(0.0, min(1.0, op)) * (0.4 + 0.6 * max(0.0, 1 - max(0.0, -drop) / 22.0))
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(0, 0, 0, int(40 * sh)))
+        sw = pw * 0.5 * (0.6 + 0.4 * sh)
+        painter.drawEllipse(QRectF(base_x - sw / 2, base_y + 2, sw, 12))
+        painter.setOpacity(max(0.0, min(1.0, op)))
+        painter.translate(base_x, base_y + drop)
+        painter.scale(sx, sy)
+        pm = self._closed if (self._blink and not self._closed.isNull()) else self._pixmap
+        painter.drawPixmap(QPointF(-pw / 2, -ph), pm)
 
 
 def _install_crash_handler():
@@ -6022,8 +6271,9 @@ def main():
     # 띄워도 안전하다.
     splash = SplashCard()
     splash.show()
-    splash_shown_at = time.time()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
+    splash.play_intro()  # 동물 로고가 통 튀어 올라 착지하고 한 번 깜빡 (약 1.4초)
+    splash_shown_at = time.time()
 
     win = PDFClickPrinter()
     win.show()
@@ -6035,10 +6285,11 @@ def main():
     # 이 둘을 하나의 값으로 묶어두면 플랫폼마다 원하는 노출 시간이 달라졌을 때 불편하므로,
     # 플랫폼별로 따로 값을 둔다. (지금은 둘 다 1.0초로 같지만, 필요해지면 바로 나눠서
     # 조정할 수 있다.)
+    # (등장 애니메이션이 이미 로고를 충분히 보여줬으므로, 그 뒤로는 짧게만 더 둔다)
     SPLASH_SECONDS_BY_PLATFORM = {
-        "win32": 1.0,
+        "win32": 0.3,
     }
-    MIN_SPLASH_SECONDS = SPLASH_SECONDS_BY_PLATFORM.get(sys.platform, 1.0)  # 그 외 플랫폼(리눅스 등) 기본값
+    MIN_SPLASH_SECONDS = SPLASH_SECONDS_BY_PLATFORM.get(sys.platform, 0.3)  # 그 외 플랫폼(리눅스 등) 기본값
     FADE_OUT_MS = 400
     remaining = MIN_SPLASH_SECONDS - (time.time() - splash_shown_at)
     if remaining > 0:
