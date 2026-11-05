@@ -53,7 +53,7 @@ from PyQt5.QtWidgets import (
     QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
-    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton
+    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton, QAbstractButton
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
@@ -322,6 +322,7 @@ POP_FRAMES = [(0, 90, 0.6, 0.6, 0), (0.45, -22, 1.04, 0.98, 1), (0.62, 0, 1.08, 
 class PetWidget(QWidget):
     """동물 그림이 숨쉬고, 깜빡이고, 가끔 콩 뛰고, 누르면 갸웃하는 위젯."""
     HOP_MS, TILT_MS, BLINK_MS = 750, 900, 130
+    clicked = pyqtSignal()
 
     def __init__(self, height: int = 220, hop: bool = True, parent=None):
         super().__init__(parent)
@@ -363,6 +364,7 @@ class PetWidget(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
             self._tilt_at = self._clock.elapsed()
+            self.clicked.emit()
         super().mousePressEvent(e)
 
     def _tick(self):
@@ -3025,6 +3027,32 @@ class ImageExportDialog(QDialog):
         return int(self.dpi_combo.currentData())
 
 
+class SwitchButton(QAbstractButton):
+    """켜고 끄는 둥근 스위치 (켜지면 테마 포인트 색, 동그라미가 오른쪽으로)."""
+
+    def __init__(self, checked=False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedSize(40, 22)
+
+    def paintEvent(self, e):
+        T = THEME
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        p.setPen(QPen(QColor(T["sel"] if on else T["line"]), 1))
+        p.setBrush(QColor(T["acc"] if on else T["bg2"]))
+        p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 11, 11)
+        d = self.height() - 6
+        x = self.width() - d - 3 if on else 3
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#ffffff"))
+        p.drawEllipse(QRectF(x, 3, d, d))
+        p.end()
+
+
 class ThemeDialog(QDialog):
     """메뉴 > 테마: 위쪽에서 동물 캐릭터, 아래쪽에서 색상 테마를 고른다. 누르는 즉시 적용된다."""
 
@@ -3036,7 +3064,15 @@ class ThemeDialog(QDialog):
         lay.setContentsMargins(18, 16, 18, 14)
         lay.setSpacing(10)
 
-        lay.addWidget(self._heading("Friends"))
+        head = QHBoxLayout()
+        head.addWidget(self._heading("Friends"))
+        head.addStretch(1)
+        self.widget_switch = SwitchButton(main_win.friend_widget_on)
+        self.widget_switch.toggled.connect(main_win.set_friend_widget)
+        self._widget_lbl = QLabel("Widget")
+        head.addWidget(self._widget_lbl)
+        head.addWidget(self.widget_switch)
+        lay.addLayout(head)
         grid = QGridLayout()
         grid.setSpacing(8)
         self.animal_group = QButtonGroup(self)
@@ -3115,6 +3151,8 @@ class ThemeDialog(QDialog):
     def _restyle(self):
         T = THEME
         self._note.setStyleSheet(f"color: {T['dim']}; font-size: 9px;")
+        self._widget_lbl.setStyleSheet(f"color: {T['dim']}; font-size: 12px;")
+        self.widget_switch.update()
         sel_css = f"QPushButton:checked {{ border: 2px solid {T['sel']}; background-color: {T['selBg']}; }}"
         for b in self.animal_btns.values():
             b.setStyleSheet(f"""
@@ -3398,11 +3436,15 @@ class PDFClickPrinter(QMainWindow):
         ev_layout.setContentsMargins(0, 0, 0, 0)
         ev_layout.setSpacing(12)
         self.empty_pic = PetWidget(220, hop=True)
-        self.empty_text = QLabel("PDF 파일을 끌어다 놓거나, 메뉴 ▸ PDF 열기 (Ctrl+O)")
-        self.empty_text.setAlignment(Qt.AlignCenter)
-        self.empty_text.setAttribute(Qt.WA_TransparentForMouseEvents)
         ev_layout.addWidget(self.empty_pic, 0, Qt.AlignHCenter)
-        ev_layout.addWidget(self.empty_text)
+
+        # 위젯: 고른 친구가 창 오른쪽 아래에 늘 떠 있고, 누르면 메뉴가 열림 (메뉴 > 테마...에서 켜고 끔)
+        self.friend_widget_on = self.settings.value("friend_widget", True, type=bool)
+        self.friend_widget = PetWidget(84, hop=True, parent=self)
+        self.friend_widget.set_animal(self.animal_key)
+        self.friend_widget.setToolTip("")
+        self.friend_widget.clicked.connect(self._open_menu_from_friend)
+        self.friend_widget.setVisible(self.friend_widget_on and self.friend_widget.has_image())
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
         self.wide_hint_label = QLabel("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
@@ -3516,6 +3558,7 @@ class PDFClickPrinter(QMainWindow):
             # 사용자가 창 자체를 직접 리사이즈한 경우엔 PDF 뷰 폭 기준값을 갱신
             self._fixed_page_width = self.splitter.sizes()[1]
         self._position_bookmark_toggle()
+        self._position_friend_widget()
         if not self.doc:
             QTimer.singleShot(0, self._update_empty_view)  # 레이아웃이 크기를 확정한 뒤 가운데로
         if self.doc:
@@ -4906,13 +4949,44 @@ class PDFClickPrinter(QMainWindow):
         self.apply_theme_styles()
 
     def change_animal(self, key: str):
-        """테마 설정창에서 동물을 골랐을 때: 아이콘·빈 화면은 바로, 스플래시는 다음 실행부터."""
+        """테마 설정창에서 동물을 골랐을 때: 아이콘·빈 화면·위젯은 바로, 스플래시는 다음 실행부터."""
         if key not in ANIMAL_LABELS:
             return
         self.animal_key = key
         self.settings.setValue("animal", key)
         self._apply_animal_icon()
         self._update_empty_view()
+        self.friend_widget.set_animal(key)
+        self._position_friend_widget()
+
+    def set_friend_widget(self, on: bool):
+        self.friend_widget_on = bool(on)
+        self.settings.setValue("friend_widget", self.friend_widget_on)
+        self.friend_widget.setVisible(self.friend_widget_on and self.friend_widget.has_image())
+        self._position_friend_widget()
+
+    def _position_friend_widget(self):
+        """창 오른쪽 아래 (페이지 진행 막대·스크롤바를 피해서), 항상 다른 위젯들 위에."""
+        fw = getattr(self, "friend_widget", None)
+        if fw is None or fw.isHidden():
+            return
+        fw.move(self.width() - fw.width() - 26, self.height() - fw.height() - 6)
+        fw.raise_()
+
+    def _open_menu_from_friend(self):
+        """위젯을 누르면 메뉴를 위젯 바로 위(오른쪽 맞춤)에 띄운다."""
+        self._sync_menu_actions_enabled()
+        fw = self.friend_widget
+        hint = self.main_menu.sizeHint()
+        pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
+        self.main_menu.popup(pos)
+
+    def maybe_first_run_theme(self):
+        """처음 실행했을 때만 테마 설정창(Friends / Color Theme)을 먼저 보여준다."""
+        if self.settings.value("theme_intro_done", False, type=bool):
+            return
+        self.settings.setValue("theme_intro_done", True)
+        self.open_theme_dialog()
 
     def _apply_animal_icon(self):
         icon = animal_icon(self.animal_key)
@@ -4924,7 +4998,7 @@ class PDFClickPrinter(QMainWindow):
         ThemeDialog(self).exec_()
 
     def _update_empty_view(self):
-        """문서를 열기 전 빈 화면: 페이지 영역 가운데에 동물 그림 + 안내 문구."""
+        """문서를 열기 전 빈 화면: 페이지 영역 가운데에 동물 그림."""
         lbl = getattr(self, "empty_view", None)
         if lbl is None:
             return
@@ -4935,7 +5009,6 @@ class PDFClickPrinter(QMainWindow):
             self.empty_pic.set_animal(self.animal_key)
             self.empty_pic.setProperty("animal", self.animal_key)
         self.empty_pic.setVisible(self.empty_pic.has_image())
-        self.empty_text.setStyleSheet(f"color: {THEME['dim']}; background: transparent; font-size: 13px;")
         lbl.adjustSize()
         lbl.move(max(0, (self.page_container.width() - lbl.width()) // 2),
                  max(0, (self.page_container.height() - lbl.height()) // 2 - 20))
@@ -6309,6 +6382,7 @@ def main():
     fade_loop.exec_()
 
     splash.close()
+    QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
     sys.exit(app.exec_())
 
