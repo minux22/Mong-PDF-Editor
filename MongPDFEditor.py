@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.05"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.06"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -415,16 +415,26 @@ class PetWidget(QWidget):
 def install_menu_fade(menu, ms_in: int = 300, ms_out: int = 380):
     """메뉴가 나타날 때 서서히 밝아지고(페이드인), 사라질 때 서서히 흐려지게(페이드아웃) 한다.
     사라질 때는 메뉴 자체를 붙잡아 두면 클릭·단축키 처리가 꼬일 수 있어서, 메뉴는 원래대로 바로 닫고
-    닫히기 직전 모습을 찍은 '잔상' 창을 그 자리에 잠깐 띄워 흐려지게 만든다."""
+    닫히기 직전 모습을 찍은 '잔상' 창을 그 자리에 잠깐 띄워 흐려지게 만든다.
+
+    주의: Windows는 '메뉴 애니메이션' 시스템 설정을 따라 Qt가 자체 효과(위에서 펼쳐지기/페이드)를
+    먼저 보여준 뒤 진짜 메뉴로 바꿔 끼우는데, 이때 한 프레임 깜빡이고 우리 페이드인도 덮어쓴다.
+    그래서 Qt 자체 메뉴 효과는 끄고 여기서 직접 처리한다."""
+    QApplication.setEffectEnabled(Qt.UI_AnimateMenu, False)
+    QApplication.setEffectEnabled(Qt.UI_FadeMenu, False)
+    menu.winId()  # 창을 미리 만들어 두어야 처음 뜨기 전에 투명도 0이 확실히 먹힌다
+    anim_in = QPropertyAnimation(menu, b"windowOpacity", menu)
+    anim_in.setDuration(ms_in)
+    anim_in.setStartValue(0.0)
+    anim_in.setEndValue(1.0)
+    anim_in.setEasingCurve(QEasingCurve.OutCubic)
+    menu._fade_in_anim = anim_in
+
     def on_show():
+        # 화면에 그려지기 전에(aboutToShow) 투명하게 만들고 바로 밝히기 시작
+        anim_in.stop()
         menu.setWindowOpacity(0.0)
-        anim = QPropertyAnimation(menu, b"windowOpacity", menu)
-        anim.setDuration(ms_in)
-        anim.setStartValue(0.0)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        menu._fade_in_anim = anim
-        QTimer.singleShot(0, anim.start)
+        anim_in.start()
 
     def on_hide():
         # (aboutToHide가 올 때 메뉴는 이미 숨김 상태지만, 위치와 모습은 그대로 찍을 수 있다)
