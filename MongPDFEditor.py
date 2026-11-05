@@ -4630,28 +4630,32 @@ class PDFClickPrinter(QMainWindow):
                 if self.current_page not in real_indices:
                     self.current_page = spread_start
 
-                # 가로형/세로형이 섞인 문서도 같은 배율 하나로 두 쪽이 모두 들어오도록, 실제로 놓일 모든
-                # 페이지의 폭 합과 가장 큰 높이로 배율을 정한다. (예전에는 첫 쪽 크기만 기준으로 삼아서,
-                # 세로 쪽 옆의 가로 쪽이 칸 밖으로 밀려 잘려 보이지 않았다.)
-                # 빈 칸(표지 공백/마지막 홀수 쪽의 짝)은 함께 놓이는 실제 쪽과 같은 크기로 잡는다.
-                real_sizes = [(self.doc[i].rect.width, self.doc[i].rect.height) for i in real_indices]
-                rw_pt, rh_pt = real_sizes[0] if blank_side == "left" else real_sizes[-1]
-                widths_pt = [w_ for w_, _ in real_sizes] + ([rw_pt] if blank_side else [])
-                max_h_pt = max([h_ for _, h_ in real_sizes] + ([rh_pt] if blank_side else []))
-                slot_count = len(widths_pt)
-                max_scale_by_height = avail_h / max(max_h_pt, 0.01)
+                # Wide 모드와 같은 규칙: 기준(1쪽) 크기로 '한 칸의 크기'를 정하고, 가로형처럼 기준과 다른
+                # 쪽은 그 칸 폭(=세로 쪽 폭)에 딱 맞춰 줄여서 넣는다. 가로·세로가 섞여도 두 쪽의 폭이
+                # 늘 같아 들쭉날쭉하지 않고, 칸 밖으로 밀려 잘리는 쪽도 없다.
+                ref_page = self.doc[0]
+                rw_pt, rh_pt = ref_page.rect.width, ref_page.rect.height
+                slot_count = len(real_indices) + (1 if blank_side else 0)
+                max_scale_by_height = avail_h / max(rh_pt, 0.01)
                 total_gap = gap * (slot_count - 1)
                 rounding_slack = slot_count * 2
-                scale_by_width = (avail_w - total_gap - rounding_slack) / max(sum(widths_pt), 0.01)
+                scale_by_width = (avail_w - total_gap - rounding_slack) / max(slot_count * rw_pt, 0.01)
                 scale = max(min(max_scale_by_height, scale_by_width), 0.01)
+                slot_w = rw_pt * scale  # 한 칸의 폭(px)
 
-                blank_slot = (None, None, int(rw_pt * scale), int(rh_pt * scale))
+                blank_slot = (None, None, int(slot_w), int(rh_pt * scale))
                 slots = []  # (page_idx_or_None, QImage_or_None, w, h)
                 if blank_side == "left":
                     slots.append(blank_slot)
                 for idx in real_indices:
                     p = self.doc[idx]
-                    pix = p.get_pixmap(matrix=fitz.Matrix(scale, scale))
+                    p_pw_pt, p_ph_pt = p.rect.width, p.rect.height
+                    page_scale = scale
+                    if p_ph_pt * page_scale > avail_h:
+                        page_scale = avail_h / p_ph_pt
+                    if p_pw_pt * page_scale > slot_w:
+                        page_scale = min(page_scale, slot_w / p_pw_pt)
+                    pix = p.get_pixmap(matrix=fitz.Matrix(page_scale, page_scale))
                     pimg = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
                     pimg = self._add_page_border(pimg)
                     slots.append((idx, pimg, pimg.width(), pimg.height()))
