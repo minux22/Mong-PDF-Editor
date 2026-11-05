@@ -51,7 +51,7 @@ from PyQt5.QtWidgets import (
     QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
-    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit
+    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QActionGroup
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
@@ -71,6 +71,180 @@ APP_TITLE = "Mong PDF Editor"
 APP_VERSION = "1.01"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
+
+
+# ======================================================================
+#  테마 (색 구성표)
+#  프레이즈 노트(Phrase Note) 라이트 테마 팔레트를 바탕으로 만든 파스텔 4종 + 무채색 1종.
+#  화면의 모든 색은 현재 테마(THEME)에서 가져오므로, 메뉴 > 테마에서 바꾸면 바로 반영된다.
+#    bg 창 바탕 / bg2 페이지 영역 / panel 버튼·상단 바 / panel2 사이드 패널 / line 테두리선
+#    text 글자 / dim 보조 글자 / acc 포인트(선택된 버튼) / accInk 포인트 위 글자
+#    sel 선택한 쪽의 테두리 / selBg 선택 배경(반투명)
+# ======================================================================
+THEMES = {
+    "gray": {"label": "그레이 오트밀 (무채색)", "bg": "#f4f4f3", "bg2": "#e8e8e6", "panel": "#fcfcfb", "panel2": "#efefed",
+             "line": "#dcdcd9", "text": "#262626", "dim": "#6b6b68", "acc": "#d3d3d0", "accInk": "#222222",
+             "sel": "#5a5a58", "selBg": "rgba(110, 110, 108, 36)"},
+    "cream": {"label": "크림 버터", "bg": "#f6f3ee", "bg2": "#ebe6dd", "panel": "#fffdf9", "panel2": "#f2eee7",
+              "line": "#ddd5c9", "text": "#2b2620", "dim": "#7a6f62", "acc": "#f7c983", "accInk": "#4a2e05",
+              "sel": "#e8a93f", "selBg": "rgba(247, 201, 131, 77)"},
+    "mint": {"label": "민트 라떼", "bg": "#f4f4ee", "bg2": "#e8ebe2", "panel": "#fffdf9", "panel2": "#eff2ea",
+             "line": "#d9ddcf", "text": "#26302b", "dim": "#66736b", "acc": "#7fcfae", "accInk": "#123b2e",
+             "sel": "#3a8a6f", "selBg": "rgba(127, 207, 174, 71)"},
+    "blue": {"label": "블루베리 밀크", "bg": "#f3f6fb", "bg2": "#e6ecf5", "panel": "#fdfeff", "panel2": "#edf1f8",
+             "line": "#d6deeb", "text": "#232a35", "dim": "#66707f", "acc": "#8fb9ec", "accInk": "#14304f",
+             "sel": "#3f74b8", "selBg": "rgba(143, 185, 236, 71)"},
+    "pink": {"label": "핑크 마카롱", "bg": "#faf3f5", "bg2": "#f1e3e8", "panel": "#fffdfd", "panel2": "#f7eaee",
+             "line": "#ead6dc", "text": "#33242b", "dim": "#7d6770", "acc": "#f095bd", "accInk": "#4a1430",
+             "sel": "#b8457c", "selBg": "rgba(240, 149, 189, 66)"},
+}
+DEFAULT_THEME = "gray"
+THEME_ORDER = ["gray", "cream", "mint", "blue", "pink"]
+THEME = {}          # 현재 테마 (내용만 바꿔 끼우므로 어디서든 THEME["키"]로 읽으면 된다)
+THEME_KEY = DEFAULT_THEME
+
+
+def _mix(c1: str, c2: str, t: float) -> str:
+    """색 c1과 c2를 t(0~1) 비율로 섞은 '#rrggbb'."""
+    a, b = QColor(c1), QColor(c2)
+    return QColor(round(a.red() + (b.red() - a.red()) * t), round(a.green() + (b.green() - a.green()) * t),
+                  round(a.blue() + (b.blue() - a.blue()) * t)).name()
+
+
+def _rgba(c: str, alpha: int) -> str:
+    q = QColor(c)
+    return f"rgba({q.red()}, {q.green()}, {q.blue()}, {alpha})"
+
+
+def set_theme(key: str):
+    """현재 테마를 key로 바꾼다 (화면 갱신은 호출하는 쪽에서)."""
+    global THEME_KEY
+    if key not in THEMES:
+        key = DEFAULT_THEME
+    t = dict(THEMES[key])
+    t["hover"] = _mix(t["panel"], t["bg2"], 0.55)
+    t["pressed"] = t["bg2"]
+    t["disabled_text"] = _mix(t["dim"], t["panel"], 0.45)
+    t["page_border"] = _mix(t["line"], t["dim"], 0.5)
+    t["handle"] = _rgba(t["dim"], 120)
+    t["handle_hover"] = _rgba(t["dim"], 190)
+    THEME.clear()
+    THEME.update(t)
+    THEME_KEY = key
+
+
+def qss_compact_btn() -> str:
+    T = THEME
+    return f"""
+        QPushButton {{
+            padding: 3px 10px; color: {T['text']};
+            border: 1px solid {T['line']}; border-radius: 8px; background-color: {T['panel']};
+        }}
+        QPushButton:hover {{ background-color: {T['hover']}; }}
+        QPushButton:pressed {{ background-color: {T['pressed']}; }}
+        QPushButton:disabled {{
+            color: {T['disabled_text']}; background-color: {T['bg']}; border: 1px solid {T['line']};
+        }}
+    """
+
+
+def qss_choice_btn(padding: str) -> str:
+    """눌러서 고르는 버튼(Single/Two/Wide, 북마크/페이지): 선택되면 포인트 색."""
+    T = THEME
+    return f"""
+        QPushButton {{
+            padding: {padding}; font-weight: bold; color: {T['text']};
+            border: 1px solid {T['line']}; border-radius: 8px; background-color: {T['panel']};
+        }}
+        QPushButton:hover {{ background-color: {T['hover']}; }}
+        QPushButton:checked {{
+            background-color: {T['acc']}; color: {T['accInk']}; border: 1px solid {T['acc']};
+        }}
+    """
+
+
+def qss_line_edit() -> str:
+    T = THEME
+    return f"""
+        QLineEdit {{
+            padding: 3px 6px; color: {T['text']};
+            border: 1px solid {T['line']}; border-radius: 8px; background-color: {T['bg']};
+        }}
+        QLineEdit:focus {{ border: 1px solid {T['sel']}; }}
+    """
+
+
+def qss_scrollbars(thickness: int = 8, track: str = "transparent") -> str:
+    T = THEME
+    r = thickness // 2
+    return f"""
+        QScrollBar:vertical {{ background: {track}; width: {thickness}px; margin: 0px; }}
+        QScrollBar::handle:vertical {{ background: {T['handle']}; border-radius: {r}px; min-height: 24px; }}
+        QScrollBar::handle:vertical:hover {{ background: {T['handle_hover']}; }}
+        QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; border: none; }}
+        QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}
+        QScrollBar:horizontal {{ background: {track}; height: {thickness}px; margin: 0px; }}
+        QScrollBar::handle:horizontal {{ background: {T['handle']}; border-radius: {r}px; min-width: 24px; }}
+        QScrollBar::handle:horizontal:hover {{ background: {T['handle_hover']}; }}
+        QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {{ width: 0px; border: none; }}
+        QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {{ background: transparent; }}
+    """
+
+
+def qss_app() -> str:
+    """프로그램 전체에 적용되는 공통 스타일(메뉴·툴팁·대화상자 버튼·입력칸 등)."""
+    T = THEME
+    return f"""
+        QToolTip {{ color: {T['text']}; background-color: {T['panel']}; border: 1px solid {T['line']}; padding: 3px 6px; }}
+        QMenu {{ background-color: {T['panel']}; color: {T['text']}; border: 1px solid {T['line']}; border-radius: 8px; padding: 5px; }}
+        QMenu::item {{ padding: 5px 22px 5px 14px; border-radius: 6px; }}
+        QMenu::item:selected {{ background-color: {T['acc']}; color: {T['accInk']}; }}
+        QMenu::item:disabled {{ color: {T['disabled_text']}; background: transparent; }}
+        QMenu::separator {{ height: 1px; background: {T['line']}; margin: 5px 8px; }}
+        QDialog, QMessageBox, QProgressDialog {{ background-color: {T['bg']}; }}
+        QDialog QPushButton, QMessageBox QPushButton {{
+            padding: 4px 14px; color: {T['text']}; min-height: 20px;
+            border: 1px solid {T['line']}; border-radius: 8px; background-color: {T['panel']};
+        }}
+        QDialog QPushButton:hover, QMessageBox QPushButton:hover {{ background-color: {T['hover']}; }}
+        QDialog QPushButton:pressed, QMessageBox QPushButton:pressed {{ background-color: {T['pressed']}; }}
+        QDialog QPushButton:default, QMessageBox QPushButton:default {{ border: 1px solid {T['sel']}; }}
+        QDialog QPushButton:disabled {{ color: {T['disabled_text']}; background-color: {T['bg']}; }}
+        QDialog QLineEdit, QDialog QSpinBox, QDialog QComboBox {{
+            padding: 2px 6px; color: {T['text']}; border: 1px solid {T['line']}; border-radius: 6px; background-color: {T['panel']};
+        }}
+        QListWidget {{ background-color: {T['panel']}; border: 1px solid {T['line']}; border-radius: 6px; }}
+        QListWidget::item:selected {{ background-color: {T['acc']}; color: {T['accInk']}; }}
+        QProgressBar {{ border: 1px solid {T['line']}; border-radius: 6px; background: {T['panel']}; text-align: center; color: {T['text']}; }}
+        QProgressBar::chunk {{ background-color: {T['acc']}; border-radius: 5px; }}
+        QSplitter::handle {{ background-color: {T['line']}; }}
+    """ + qss_scrollbars(10)
+
+
+def apply_app_theme(app):
+    """QApplication 전체(팔레트 + 공통 스타일)에 현재 테마를 입힌다."""
+    T = THEME
+    pal = QPalette(QColor(T["bg"]))
+    pal.setColor(QPalette.Window, QColor(T["bg"]))
+    pal.setColor(QPalette.WindowText, QColor(T["text"]))
+    pal.setColor(QPalette.Base, QColor(T["panel"]))
+    pal.setColor(QPalette.AlternateBase, QColor(T["panel2"]))
+    pal.setColor(QPalette.ToolTipBase, QColor(T["panel"]))
+    pal.setColor(QPalette.ToolTipText, QColor(T["text"]))
+    pal.setColor(QPalette.Text, QColor(T["text"]))
+    pal.setColor(QPalette.Button, QColor(T["panel"]))
+    pal.setColor(QPalette.ButtonText, QColor(T["text"]))
+    pal.setColor(QPalette.BrightText, QColor(255, 0, 0))
+    pal.setColor(QPalette.Link, QColor(T["sel"]))
+    pal.setColor(QPalette.Highlight, QColor(T["acc"]))
+    pal.setColor(QPalette.HighlightedText, QColor(T["accInk"]))
+    for role in (QPalette.Text, QPalette.WindowText, QPalette.ButtonText):
+        pal.setColor(QPalette.Disabled, role, QColor(T["disabled_text"]))
+    app.setPalette(pal)
+    app.setStyleSheet(qss_app())
+
+
+set_theme(DEFAULT_THEME)
 
 
 def resource_path(relative_path: str) -> str:
@@ -323,52 +497,13 @@ class PageScrollArea(QScrollArea):
         self._on_wheel_page = on_wheel_page
         self.setWidgetResizable(False)
         self.setAlignment(Qt.AlignCenter)
-        self.setStyleSheet("""
-            QScrollArea { background-color: rgb(245, 245, 245); border: none; }
-            QScrollBar:vertical {
-                background: transparent;
-                width: 8px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(255, 255, 255, 130);
-                border-radius: 4px;
-                min-height: 24px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: rgba(255, 255, 255, 190);
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-                border: none;
-            }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-                background: transparent;
-            }
-            QScrollBar:horizontal {
-                background: transparent;
-                height: 8px;
-                margin: 0px;
-            }
-            QScrollBar::handle:horizontal {
-                background: rgba(255, 255, 255, 130);
-                border-radius: 4px;
-                min-width: 24px;
-            }
-            QScrollBar::handle:horizontal:hover {
-                background: rgba(255, 255, 255, 190);
-            }
-            QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
-                width: 0px;
-                border: none;
-            }
-            QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal {
-                background: transparent;
-            }
-        """)
+        self.apply_theme()
 
         self.label = PannableLabel(self, on_click=on_page_click)
         self.setWidget(self.label)
+
+    def apply_theme(self):
+        self.setStyleSheet(f"QScrollArea {{ background-color: {THEME['bg2']}; border: none; }}" + qss_scrollbars(8))
 
     def wheelEvent(self, event):
         if event.modifiers() & Qt.ControlModifier:
@@ -406,10 +541,13 @@ class BookmarkTree(QTreeWidget):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        # 흰 배경은 옆의 페이지 뷰(역시 밝은 배경)와 구분이 잘 안 돼서 살짝 어둡게(연회색)
-        self.setStyleSheet("""
-            QTreeWidget { background-color: rgb(230, 230, 230); border: none; }
-            QTreeWidget::item { padding: 2px 0px; }
+        self.apply_theme()
+
+    def apply_theme(self):
+        # 옆의 페이지 뷰와 구분되도록 사이드 패널 색(panel2)을 쓴다
+        self.setStyleSheet(f"""
+            QTreeWidget {{ background-color: {THEME['panel2']}; border: none; color: {THEME['text']}; }}
+            QTreeWidget::item {{ padding: 2px 0px; }}
         """)
 
     def wheelEvent(self, event):
@@ -467,10 +605,10 @@ class PageThumbnailWidget(QLabel):
         canvas.fill(Qt.transparent)
         painter = QPainter(canvas)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(QColor(180, 180, 180), 1))
-        painter.setBrush(QColor(245, 245, 245))  # 아직 안 그려진 페이지는 옅은 회색 사각형만
+        painter.setPen(QPen(QColor(THEME["page_border"]), 1))
+        painter.setBrush(QColor(THEME["panel"]))  # 아직 안 그려진 페이지는 옅은 회색 사각형만
         painter.drawRect(4, 4, w - 9, h - 31)
-        painter.setPen(QColor(140, 140, 140))
+        painter.setPen(QColor(THEME["dim"]))
         painter.drawText(QRectF(0, h - 20, w, 18), Qt.AlignCenter, f"{self.page_index + 1}")
         painter.end()
         self.setPixmap(canvas)
@@ -501,11 +639,11 @@ class PageThumbnailWidget(QLabel):
         canvas.fill(Qt.transparent)
         painter = QPainter(canvas)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.setPen(QPen(QColor(180, 180, 180), 1))
+        painter.setPen(QPen(QColor(THEME["page_border"]), 1))
         painter.setBrush(QColor("white"))
         painter.drawRect(4, 4, qpix.width() - 1, qpix.height() - 1)
         painter.drawPixmap(4, 4, qpix)
-        painter.setPen(QColor(90, 90, 90))
+        painter.setPen(QColor(THEME["dim"]))
         painter.drawText(
             QRectF(0, qpix.height() + 6, canvas.width(), 18),
             Qt.AlignCenter, f"{self.page_index + 1}"
@@ -528,10 +666,10 @@ class PageThumbnailWidget(QLabel):
         self._selected = selected
         if selected:
             self.setStyleSheet(
-                "border: 3px solid #5C8AE0; border-radius: 6px; background-color: rgba(92, 138, 224, 40);"
+                f"border: 3px solid {THEME['sel']}; border-radius: 8px; background-color: {THEME['selBg']};"
             )
         else:
-            self.setStyleSheet("border: 3px solid transparent; border-radius: 6px;")
+            self.setStyleSheet("border: 3px solid transparent; border-radius: 8px;")
 
     def mousePressEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -626,11 +764,9 @@ class ThumbnailPanel(QWidget):
 
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
-        self.scroll.setStyleSheet("QScrollArea { border: none; background-color: rgb(230, 230, 230); }")
         outer.addWidget(self.scroll)
 
         self.grid_host = QWidget()
-        self.grid_host.setStyleSheet("background-color: rgb(230, 230, 230);")
         self.grid_layout = QGridLayout(self.grid_host)
         self.grid_layout.setContentsMargins(10, 10, 10, 10)
         self.grid_layout.setSpacing(10)
@@ -638,8 +774,8 @@ class ThumbnailPanel(QWidget):
 
         # 드래그 중 삽입 위치를 보여주는 파란 형광색 표시선 (grid_host 위에 떠 있음)
         self.insert_line = QWidget(self.grid_host)
-        self.insert_line.setStyleSheet("background-color: #4FA3FF; border-radius: 1px;")
         self.insert_line.hide()
+        self.apply_theme()
 
         # 스크롤하거나 창 크기가 바뀔 때마다, 그 시점에 화면에 보이는 썸네일만 실제로 렌더링한다.
         self.scroll.verticalScrollBar().valueChanged.connect(lambda _: self.render_visible_thumbnails())
@@ -651,6 +787,19 @@ class ThumbnailPanel(QWidget):
         self.setAcceptDrops(True)
 
     MAX_THUMB_W = 420
+
+    def apply_theme(self):
+        """테마가 바뀌었을 때: 배경·삽입선 색을 바꾸고, 이미 그려둔 썸네일은 새 색으로 다시 그린다."""
+        T = THEME
+        self.scroll.setStyleSheet(f"QScrollArea {{ border: none; background-color: {T['panel2']}; }}" + qss_scrollbars(8))
+        self.grid_host.setStyleSheet(f"background-color: {T['panel2']};")
+        self.insert_line.setStyleSheet(f"background-color: {T['sel']}; border-radius: 1px;")
+        for t in self._thumb_widgets:
+            t._rendered = False
+            t._src_pixmap = None
+            t._build_placeholder()
+            t.set_selected(t._selected)
+        self.render_visible_thumbnails()
 
     def _wanted_thumb_w(self) -> int:
         """지금 패널 폭에서 한 줄에 columns개가 꼭 맞게 들어가는 썸네일 폭 (MIN_THUMB_W ~ MAX_THUMB_W)."""
@@ -1302,7 +1451,7 @@ class PrintOptionsDialog(QDialog):
         self.preview_label.setAlignment(Qt.AlignCenter)
         # 가로 방향 미리보기(약 300px)도 잘리지 않도록 폭/높이를 넉넉하게 잡는다
         self.preview_label.setMinimumSize(self.PREVIEW_LONG_SIDE + 20, self.PREVIEW_LONG_SIDE + 20)
-        self.preview_label.setStyleSheet("background-color: #EFEFEF; border: 1px solid #CCCCCC;")
+        self.preview_label.setStyleSheet(f"background-color: {THEME['bg2']}; border: 1px solid {THEME['line']};")
         preview_col.addWidget(self.preview_label)
         # 미리보기 페이지 넘기기: 마우스 휠 또는 ◀ ▶ 버튼 (인쇄 대상 페이지들을 차례로 확인)
         self._preview_pos = 0
@@ -1358,7 +1507,7 @@ class PrintOptionsDialog(QDialog):
         self.printer_settings_btn.clicked.connect(self._open_printer_settings)
         printer_layout.addWidget(self.printer_settings_btn)
         self.printer_settings_label = QLabel("")
-        self.printer_settings_label.setStyleSheet("color: #555555;")
+        self.printer_settings_label.setStyleSheet(f"color: {THEME['dim']};")
         self.printer_settings_label.hide()
         printer_outer.addWidget(self.printer_settings_label)
         layout.addWidget(printer_group)
@@ -1742,7 +1891,7 @@ class PrintOptionsDialog(QDialog):
         canvas_w, canvas_h = (long_side, short_side) if landscape else (short_side, long_side)
 
         pix = QPixmap(canvas_w, canvas_h)
-        pix.fill(QColor("#EFEFEF"))
+        pix.fill(QColor(THEME["bg2"]))
         painter = QPainter(pix)
         painter.setRenderHint(QPainter.Antialiasing)
 
@@ -1754,7 +1903,7 @@ class PrintOptionsDialog(QDialog):
         painter.drawRect(paper_rect.adjusted(3, 3, 3, 3))
         # 종이 본체
         painter.setBrush(QColor("white"))
-        painter.setPen(QPen(QColor("#B0B0B0"), 1))
+        painter.setPen(QPen(QColor(THEME["page_border"]), 1))
         painter.drawRect(paper_rect)
 
         if self.get_two_up():
@@ -2719,21 +2868,7 @@ class PDFClickPrinter(QMainWindow):
         top_bar.setContentsMargins(0, 0, 0, 0)
         top_bar.setSpacing(6)
 
-        compact_btn_style = """
-            QPushButton {
-                padding: 3px 10px;
-                border: 1px solid rgb(200, 200, 200);
-                border-radius: 6px;
-                background-color: white;
-            }
-            QPushButton:hover { background-color: rgb(240, 240, 240); }
-            QPushButton:pressed { background-color: rgb(225, 225, 225); }
-            QPushButton:disabled {
-                color: rgb(180, 180, 180);
-                background-color: rgb(245, 245, 245);
-                border: 1px solid rgb(220, 220, 220);
-            }
-        """
+        compact_btn_style = qss_compact_btn()
 
         self.menu_btn = QPushButton("메뉴 ▾")
         self.menu_btn.setStyleSheet(compact_btn_style)
@@ -2753,6 +2888,17 @@ class PDFClickPrinter(QMainWindow):
         self.merge_action = self.main_menu.addAction("PDF 병합...\tCtrl+M", self.merge_multiple_pdfs)
         self.export_image_action = self.main_menu.addAction("이미지로 내보내기...\tCtrl+E", self.open_image_export_dialog)
         self.main_menu.addSeparator()
+        self.theme_menu = QMenu("테마", self.main_menu)
+        self.theme_actions = {}
+        theme_group = QActionGroup(self.theme_menu)
+        for key in THEME_ORDER:
+            act = self.theme_menu.addAction(THEMES[key]["label"])
+            act.setCheckable(True)
+            act.setChecked(key == THEME_KEY)
+            theme_group.addAction(act)
+            act.triggered.connect(lambda _=False, k=key: self.change_theme(k))
+            self.theme_actions[key] = act
+        self.main_menu.addMenu(self.theme_menu)
         self.about_action = self.main_menu.addAction("프로그램 정보", self.show_about)
         self.main_menu.addSeparator()
         self.close_doc_action = self.main_menu.addAction("문서 닫기\tCtrl+F4", self.close_document)
@@ -2766,9 +2912,7 @@ class PDFClickPrinter(QMainWindow):
         # 어색해 보일 수 있어서 — 그냥 평범한 회색 글씨로 보이도록 이 메뉴에만 스타일을
         # 따로 입힌다(스타일시트를 지정하면 Qt가 이 위젯에 한해 네이티브 스타일 대신
         # 이 규칙으로 그린다).
-        self.main_menu.setStyleSheet("""
-            QMenu::item:disabled { color: rgb(150, 150, 150); background: transparent; }
-        """)
+        # (메뉴 모양은 프로그램 전체 스타일 qss_app()에서 테마 색으로 그린다)
 
         self._sync_menu_actions_enabled()
 
@@ -2786,14 +2930,7 @@ class PDFClickPrinter(QMainWindow):
         self.page_input = EnterSafeLineEdit()
         self.page_input.setValidator(QIntValidator(1, 999999, self))
         self.page_input.setFixedWidth(60)
-        self.page_input.setStyleSheet("""
-            QLineEdit {
-                padding: 3px 6px;
-                border: 1px solid rgb(200, 200, 200);
-                border-radius: 6px;
-                background-color: white;
-            }
-        """)
+        self.page_input.setStyleSheet(qss_line_edit())
         # 이 칸에서 Enter를 누르면 이동만 하고, 인쇄로 이어지지 않도록 이 위젯이 이벤트를 직접 처리
         self.page_input.returnPressed.connect(self.go_to_page_from_input)
         top_bar.addWidget(self.page_input)
@@ -2809,33 +2946,13 @@ class PDFClickPrinter(QMainWindow):
         self.search_input = EnterSafeLineEdit()
         self.search_input.setPlaceholderText("검색")
         self.search_input.setFixedWidth(140)
-        self.search_input.setStyleSheet("""
-            QLineEdit {
-                padding: 3px 6px;
-                border: 1px solid rgb(200, 200, 200);
-                border-radius: 6px;
-                background-color: white;
-            }
-        """)
+        self.search_input.setStyleSheet(qss_line_edit())
         self.search_input.returnPressed.connect(self.find_next_match)
         top_bar.addWidget(self.search_input)
         top_bar.addSpacing(10)
 
-        mode_btn_style = """
-            QPushButton {
-                padding: 3px 12px;
-                font-weight: bold;
-                border: 1px solid rgb(200, 200, 200);
-                border-radius: 6px;
-                background-color: white;
-            }
-            QPushButton:hover { background-color: rgb(240, 240, 240); }
-            QPushButton:checked {
-                background-color: #2F5496;
-                color: white;
-                border: 1px solid #2F5496;
-            }
-        """
+        mode_btn_style = qss_choice_btn("3px 12px")
+
         self.single_mode_btn = QPushButton("Single")
         self.single_mode_btn.setCheckable(True)
         self.single_mode_btn.setChecked(self.view_mode == "single")
@@ -2865,10 +2982,9 @@ class PDFClickPrinter(QMainWindow):
         self.mode_btn_group.addButton(self.two_mode_btn)
         self.mode_btn_group.addButton(self.wide_mode_btn)
 
-        top_bar_widget = QWidget()
+        self.top_bar_widget = top_bar_widget = QWidget()
         top_bar_widget.setLayout(top_bar)
         top_bar_widget.setMaximumHeight(30)
-        top_bar_widget.setStyleSheet("background-color: rgb(248, 248, 248);")
         main_layout.addWidget(top_bar_widget)
 
         # 왼쪽: 북마크(목차) 목록 / 오른쪽: 페이지 뷰
@@ -2891,21 +3007,7 @@ class PDFClickPrinter(QMainWindow):
         switch_row = QHBoxLayout()
         switch_row.setContentsMargins(6, 6, 6, 4)
         switch_row.setSpacing(4)
-        switch_btn_style = """
-            QPushButton {
-                padding: 4px 0px;
-                font-weight: bold;
-                border: 1px solid rgb(200, 200, 200);
-                border-radius: 6px;
-                background-color: white;
-            }
-            QPushButton:hover { background-color: rgb(240, 240, 240); }
-            QPushButton:checked {
-                background-color: #2F5496;
-                color: white;
-                border: 1px solid #2F5496;
-            }
-        """
+        switch_btn_style = qss_choice_btn("4px 0px")
         self.bookmark_switch_btn = QPushButton("북마크")
         self.bookmark_switch_btn.setCheckable(True)
         self.bookmark_switch_btn.setChecked(True)
@@ -2948,17 +3050,6 @@ class PDFClickPrinter(QMainWindow):
         self.bookmark_toggle_btn = QPushButton("‹", self.page_container)
         self.bookmark_toggle_btn.setFixedSize(14, 44)
         self.bookmark_toggle_btn.setCursor(Qt.PointingHandCursor)
-        self.bookmark_toggle_btn.setStyleSheet("""
-            QPushButton {
-                background-color: rgba(0, 0, 0, 90);
-                color: white;
-                border: none;
-                border-top-right-radius: 6px;
-                border-bottom-right-radius: 6px;
-                font-weight: bold;
-            }
-            QPushButton:hover { background-color: rgba(0, 0, 0, 150); }
-        """)
         self.bookmark_toggle_btn.clicked.connect(self.toggle_bookmark_panel)
         self.bookmark_toggle_btn.setToolTip("사이드 바 펼치기/접기 (Tab)")
         self.bookmark_toggle_btn.setFocusPolicy(Qt.NoFocus)
@@ -2984,28 +3075,7 @@ class PDFClickPrinter(QMainWindow):
 
         self.page_progress_bar = QScrollBar(Qt.Vertical)
         self.page_progress_bar.setFixedWidth(10)
-        self.page_progress_bar.setStyleSheet("""
-            QScrollBar:vertical {
-                background: #45494e;
-                width: 10px;
-                margin: 0px;
-            }
-            QScrollBar::handle:vertical {
-                background: rgba(255, 255, 255, 130);
-                border-radius: 4px;
-                min-height: 20px;
-            }
-            QScrollBar::handle:vertical:hover {
-                background: rgba(255, 255, 255, 190);
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0px;
-                border: none;
-            }
-            QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
-                background: transparent;
-            }
-        """)
+        self.apply_theme_styles()
         self.page_progress_bar.setRange(0, 0)
         self.page_progress_bar.setEnabled(False)
         self.page_progress_bar.valueChanged.connect(self.on_progress_bar_changed)
@@ -4440,6 +4510,46 @@ class PDFClickPrinter(QMainWindow):
         pos = self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft())
         self.main_menu.exec_(pos)
 
+    def apply_theme_styles(self):
+        """현재 테마(THEME)로 화면의 모든 위젯 스타일을 (다시) 입힌다. 테마를 바꿀 때마다 호출된다."""
+        T = THEME
+        for b in (self.menu_btn, self.prev_btn, self.next_btn):
+            b.setStyleSheet(qss_compact_btn())
+        for e in (self.page_input, self.search_input):
+            e.setStyleSheet(qss_line_edit())
+        for b in (self.single_mode_btn, self.two_mode_btn, self.wide_mode_btn):
+            b.setStyleSheet(qss_choice_btn("3px 12px"))
+        for b in (self.bookmark_switch_btn, self.page_switch_btn):
+            b.setStyleSheet(qss_choice_btn("4px 0px"))
+        self.top_bar_widget.setStyleSheet(f"background-color: {T['panel']};")
+        self.bookmark_toggle_btn.setStyleSheet(f"""
+            QPushButton {{
+                background-color: {_rgba(T['dim'], 150)}; color: {T['panel']}; border: none;
+                border-top-right-radius: 7px; border-bottom-right-radius: 7px; font-weight: bold;
+            }}
+            QPushButton:hover {{ background-color: {_rgba(T['text'], 190)}; }}
+        """)
+        self.page_progress_bar.setStyleSheet(
+            f"QScrollBar:vertical {{ background: {T['line']}; width: 10px; margin: 0px; }}"
+            f"QScrollBar::handle:vertical {{ background: {T['dim']}; border-radius: 4px; min-height: 20px; }}"
+            f"QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; border: none; }}"
+            f"QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background: transparent; }}"
+        )
+        self.page_area.apply_theme()
+        self.bookmark_tree.apply_theme()
+        self.thumbnail_panel.apply_theme()
+        if getattr(self, "doc", None) is not None:
+            self.render_current_page()
+
+    def change_theme(self, key: str):
+        """메뉴에서 테마를 골랐을 때."""
+        set_theme(key)
+        apply_app_theme(QApplication.instance())
+        self.settings.setValue("theme", THEME_KEY)
+        self.apply_theme_styles()
+        for k, act in self.theme_actions.items():
+            act.setChecked(k == THEME_KEY)
+
     def _sync_menu_actions_enabled(self):
         has_doc = self.doc is not None
         self.save_action.setEnabled(has_doc and self._dirty)
@@ -4454,7 +4564,7 @@ class PDFClickPrinter(QMainWindow):
     def _add_page_border(self, img: QImage) -> QImage:
         """화면에 표시되는 페이지 이미지 가장자리에 옅은 테두리선을 그린다(인쇄물에는 영향 없음)."""
         painter = QPainter(img)
-        painter.setPen(QPen(QColor(171, 171, 171), 1))
+        painter.setPen(QPen(QColor(THEME["page_border"]), 1))
         painter.setBrush(Qt.NoBrush)
         painter.drawRect(0, 0, img.width() - 1, img.height() - 1)
         painter.end()
@@ -4476,7 +4586,7 @@ class PDFClickPrinter(QMainWindow):
         avail_w = max(vw - margin * 2, 10)
 
         composite = QImage(vw, vh, QImage.Format_RGB888)
-        composite.fill(QColor(245, 245, 245))
+        composite.fill(QColor(THEME["bg2"]))
         painter = QPainter(composite)
         painter.setRenderHint(QPainter.Antialiasing)
 
@@ -4521,7 +4631,7 @@ class PDFClickPrinter(QMainWindow):
         # 선택된 페이지들: 두툼한 파란색 둥근 테두리 — 아직 클릭으로 선택한 적 없으면 아무 것도 안 그림
         border_width = 6
         border_radius = 10
-        accent = QColor("#5C8AE0")  # 로고와 같은 계열의 파란색
+        accent = QColor(THEME["sel"])  # 로고와 같은 계열의 파란색
         for page_idx, im, w, h, sx in drawn:
             if page_idx is not None and page_idx in self.selected_pages:
                 pen = QPen(accent, border_width)
@@ -5678,24 +5788,8 @@ def _apply_fixed_palette(app: QApplication):
     # 실제 글자색)을 겹쳐 그리는 엠보싱 방식으로 표현하는데, 이 둘의 짝이 안 맞으면
     # 그림자만 보이고 정작 글자는 안 보이는 것처럼 나타난다. 기준색 하나로 QPalette를
     # 만들면 Qt가 나머지 역할들을 그 기준색에서 논리적으로 파생시켜주므로 이 문제가 없다.
-    palette = QPalette(QColor(240, 240, 240))
-    palette.setColor(QPalette.Window, QColor(240, 240, 240))
-    palette.setColor(QPalette.WindowText, QColor(30, 30, 30))
-    palette.setColor(QPalette.Base, QColor(255, 255, 255))
-    palette.setColor(QPalette.AlternateBase, QColor(245, 245, 245))
-    palette.setColor(QPalette.ToolTipBase, QColor(255, 255, 225))
-    palette.setColor(QPalette.ToolTipText, QColor(30, 30, 30))
-    palette.setColor(QPalette.Text, QColor(30, 30, 30))
-    palette.setColor(QPalette.Button, QColor(240, 240, 240))
-    palette.setColor(QPalette.ButtonText, QColor(30, 30, 30))
-    palette.setColor(QPalette.BrightText, QColor(255, 0, 0))
-    palette.setColor(QPalette.Link, QColor(42, 130, 218))
-    palette.setColor(QPalette.Highlight, QColor(51, 144, 255))
-    palette.setColor(QPalette.HighlightedText, QColor(255, 255, 255))
-    palette.setColor(QPalette.Disabled, QPalette.Text, QColor(150, 150, 150))
-    palette.setColor(QPalette.Disabled, QPalette.WindowText, QColor(150, 150, 150))
-    palette.setColor(QPalette.Disabled, QPalette.ButtonText, QColor(150, 150, 150))
-    app.setPalette(palette)
+    set_theme(QSettings("MongPDFEditor", "MongPDFEditor").value("theme", DEFAULT_THEME))
+    apply_app_theme(app)
 
 
 def main():
