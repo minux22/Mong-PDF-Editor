@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.12"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.13"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -523,14 +523,18 @@ def attach_paw_bar(progress, key: str):
 
 
 class PawProgressBar(QProgressBar):
-    """진행창용 막대: 고른 동물의 발바닥 4개가 왼쪽에서 오른쪽으로 콩콩 찍혔다가 확실히 사라지고,
-    그 아래 얇은 진행 막대."""
-    STEPS, PERIOD_MS, GAP_MS = 4, 2400, 330
+    """진행창용 막대: 고른 동물의 발바닥이 '총총총총' 네 걸음 찍히고 잠깐 쉬었다가,
+    그 옆에서 다시 '총총총총'. 끝까지 가면 처음부터. 그 아래 얇은 진행 막대.
+    한 번의 걸음 묶음 = 4걸음(각 STEP_MS 간격) → 잠깐 머묾 → 함께 사라짐 → 쉼."""
+    STEPS, STEP_MS, HOLD_MS, FADE_MS, REST_MS = 4, 150, 350, 300, 350
+    STRIDE = 17          # 걸음 사이 가로 간격(px) — 아주 가깝게
+    GROUP_GAP = 26       # 다음 묶음은 이만큼 더 떨어져서 시작
+    PAW = 18
 
     def __init__(self, key: str, parent=None):
         super().__init__(parent)
         pm = animal_pixmap(key, "paw")
-        self._paw = QPixmap() if pm.isNull() else pm.scaled(22, 22, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        self._paw = QPixmap() if pm.isNull() else pm.scaled(self.PAW * 2, self.PAW * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self._clock = QElapsedTimer()
         self._clock.start()
         self._timer = QTimer(self)
@@ -538,7 +542,7 @@ class PawProgressBar(QProgressBar):
         self._timer.timeout.connect(self.update)
         self.setTextVisible(False)
         self.setMinimumWidth(260)
-        self.setFixedHeight(64)
+        self.setFixedHeight(54)
 
     def sizeHint(self):
         return QSize(300, 64)
@@ -560,23 +564,37 @@ class PawProgressBar(QProgressBar):
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         w = self.width()
-        # 발자국
+        # 발자국: 지금 몇 번째 묶음인지, 묶음 안에서 몇 ms 지났는지
         if not self._paw.isNull():
+            cycle = self.STEPS * self.STEP_MS + self.HOLD_MS + self.FADE_MS + self.REST_MS
             now = self._clock.elapsed()
-            span = w - 24
+            group, t = divmod(now, cycle)
+            group_w = (self.STEPS - 1) * self.STRIDE + self.GROUP_GAP
+            usable = max(1, w - 24 - (self.STEPS - 1) * self.STRIDE)
+            per_row = max(1, int(usable // group_w) + 1)
+            x0 = 12 + (group % per_row) * group_w
+            appear_end = self.STEPS * self.STEP_MS
+            if t < appear_end + self.HOLD_MS:
+                fade = 1.0
+            elif t < appear_end + self.HOLD_MS + self.FADE_MS:
+                fade = 1.0 - (t - appear_end - self.HOLD_MS) / self.FADE_MS
+            else:
+                fade = 0.0
             for i in range(self.STEPS):
-                t = ((now - i * self.GAP_MS) % self.PERIOD_MS) / self.PERIOD_MS
-                # 찍힘(0~8%) → 잠깐 머묾 → 45~65% 사이에 완전히 사라짐 → 다음 차례까지 비어 있음
-                op, sc = _keyframes(t, [(0, 0, 0.4), (0.06, 1, 1.12), (0.10, 1, 1), (0.42, 1, 1), (0.62, 0, 0.92), (1, 0, 0.92)])
-                if op <= 0.01:
+                born = i * self.STEP_MS
+                if t < born or fade <= 0.01:
                     continue
-                cx = 12 + span * i / (self.STEPS - 1)
-                cy = 14 if i % 2 == 0 else 32
+                u = min(1.0, (t - born) / 120.0)            # 찍히는 순간 살짝 크게 → 제자리
+                sc = 1.15 - 0.15 * u
+                op = min(1.0, u * 1.5) * fade
+                cx = x0 + i * self.STRIDE
+                cy = 12 if i % 2 == 0 else 26                # 왼발·오른발 번갈아
                 p.save()
                 p.setOpacity(op)
                 p.translate(cx, cy)
                 p.rotate(90)          # 발가락이 오른쪽(가는 방향)을 보게
-                p.scale(sc, sc)
+                s_ = sc * self.PAW / self._paw.width()
+                p.scale(s_, s_)
                 p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
                 p.restore()
         # 진행 막대 (끝을 알 수 없는 작업이면 막대 없이 발자국만)
@@ -3133,16 +3151,18 @@ class ImageExportDialog(QDialog):
 
 
 class DoneStamp(QWidget):
-    """작업이 끝났을 때 '저장 완료' 같은 안내와 그 아래 앞발 도장을 '콩' 찍었다가 사라지게 하는 표시.
-    (부모 창 위에 떠 있는 투명한 작은 위젯, 클릭은 통과)"""
-    TOTAL_MS = 1900
-    PAW = 38
+    """작업이 끝났을 때 친구가 말하듯 말풍선으로 '저장 완료' + 문장 끝에 작은 발도장을 보여주고 사라진다.
+    말풍선 꼬리는 오른쪽 아래(친구 쪽)를 가리킨다. (부모 창 위에 떠 있는 투명한 작은 위젯, 클릭은 통과)"""
+    TOTAL_MS = 2200
+    PAW = 15
+    TAIL = 9
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._text = ""
         self._paw = QPixmap()
+        self._font = QFont(self.font())
         self._clock = QElapsedTimer()
         self._timer = QTimer(self)
         self._timer.setInterval(16)
@@ -3150,19 +3170,20 @@ class DoneStamp(QWidget):
         self.hide()
 
     def stamp(self, text: str, key: str, anchor: QPoint):
-        """anchor: 부모 좌표에서 도장 '오른쪽 아래' 끝이 올 위치."""
+        """anchor: 부모 좌표에서 말풍선 꼬리 끝이 올 위치 (친구 머리 왼쪽 위쯤)."""
         pm = animal_pixmap(key, "paw")
         self._paw = QPixmap() if pm.isNull() else pm.scaled(self.PAW * 2, self.PAW * 2, Qt.KeepAspectRatio, Qt.SmoothTransformation)
         self._text = text
         f = QFont(self.font())
         f.setBold(True)
-        f.setPixelSize(12)
+        f.setPixelSize(13)
         self._font = f
-        tw = QFontMetrics(f).horizontalAdvance(text) + 20
-        w = max(tw, self.PAW + 30) + 8
-        h = 22 + 6 + int(self.PAW * 1.5)
+        tw = QFontMetrics(f).horizontalAdvance(text)
+        self._bw = tw + 14 + 4 + self.PAW + 14          # 좌우 여백 + 글자 + 간격 + 발도장
+        self._bh = 30
+        w, h = self._bw + 2, self._bh + self.TAIL + 2
         self.resize(w, h)
-        self.move(anchor.x() - w, anchor.y() - h)
+        self.move(anchor.x() - w + 4, anchor.y() - h)
         self._clock.start()
         self.show()
         self.raise_()
@@ -3177,34 +3198,51 @@ class DoneStamp(QWidget):
 
     def paintEvent(self, e):
         T = THEME
-        t = self._clock.elapsed() / self.TOTAL_MS
-        (op,) = _keyframes(t, [(0, 0), (0.08, 1), (0.75, 1), (1, 0)])
-        (sc,) = _keyframes(t, [(0, 1.9), (0.12, 0.88), (0.20, 1.06), (0.28, 1), (1, 1)])
+        ms = self._clock.elapsed()
+        t = ms / self.TOTAL_MS
+        (op,) = _keyframes(t, [(0, 0), (0.07, 1), (0.82, 1), (1, 0)])
+        (sc,) = _keyframes(t, [(0, 0.6), (0.10, 1.06), (0.16, 1), (1, 1)])
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.setOpacity(op)
-        # 안내 (위)
+        # 꼬리 끝(오른쪽 아래)을 기준으로 톡 튀어나오듯 커짐
+        p.translate(self.width() - 4, self.height() - 1)
+        p.scale(sc, sc)
+        p.translate(-(self.width() - 4), -(self.height() - 1))
+        bw, bh = self._bw, self._bh
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(1, 1, bw, bh), 12, 12)
+        tail = QPainterPath()
+        tail.moveTo(bw - 26, bh - 1)
+        tail.lineTo(self.width() - 4, self.height() - 1)
+        tail.lineTo(bw - 12, bh - 4)
+        tail.closeSubpath()
+        path = path.united(tail)
+        p.setPen(QPen(QColor(T["line"]), 1.2))
+        p.setBrush(QColor(T["panel"]))
+        p.drawPath(path)
         p.setFont(self._font)
-        tw = QFontMetrics(self._font).horizontalAdvance(self._text) + 20
-        pill = QRectF((self.width() - tw) / 2, 0, tw, 22)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(T["acc"]))
-        p.drawRoundedRect(pill, 11, 11)
-        p.setPen(QColor(T["accInk"]))
-        p.drawText(pill, Qt.AlignCenter, self._text)
-        # 앞발 도장 (아래, 살짝 기울여 '콩')
+        p.setPen(QColor(T["text"]))
+        tw = QFontMetrics(self._font).horizontalAdvance(self._text)
+        p.drawText(QRectF(15, 1, tw + 2, bh), Qt.AlignVCenter | Qt.AlignLeft, self._text)
+        # 문장 끝의 작은 발도장 (찍히는 순간 살짝 커졌다가 제자리, 조금 기울여서)
         if not self._paw.isNull():
-            cx, cy = self.width() / 2, 22 + 6 + self.PAW * 0.75
-            p.translate(cx, cy)
-            p.rotate(-14)
-            p.scale(sc * self.PAW / self._paw.width(), sc * self.PAW / self._paw.width())
-            p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
+            (ps,) = _keyframes(t, [(0, 0), (0.14, 0), (0.20, 1.35), (0.28, 1), (1, 1)])
+            if ps > 0.01:
+                p.save()
+                p.translate(15 + tw + 4 + self.PAW / 2, 1 + bh / 2 + 1)
+                p.rotate(-14)
+                k = ps * self.PAW / self._paw.width()
+                p.scale(k, k)
+                p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
+                p.restore()
         p.end()
 
 
 class DropHint(QWidget):
-    """PDF/한글 파일을 창 위로 끌고 왔을 때: 반투명 바탕 + 점선 테두리 + 큰 앞발 + '여기에 놓으면 열려요'."""
+    """PDF/한글 파일을 창 위로 끌고 왔을 때: 옅은 바탕 + 점선 테두리 + '여기에 놓으면 열려요'.
+    빈 화면이면 가운데 친구는 그대로 두고 안내 문구만 친구 바로 아래에, 문서가 열려 있으면 가운데에."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -3251,30 +3289,28 @@ class DropHint(QWidget):
         T = THEME
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
         p.setOpacity(self._op)
         r = QRectF(self.rect()).adjusted(12, 12, -12, -12)
-        p.setBrush(QColor(T["selBg"]) if not T["selBg"].startswith("rgba") else _qcolor_rgba(T["selBg"]))
-        pen = QPen(QColor(T["sel"]), 2, Qt.DashLine)
-        p.setPen(pen)
+        bg = _qcolor_rgba(T["selBg"]) if T["selBg"].startswith("rgba") else QColor(T["selBg"])
+        bg.setAlpha(min(bg.alpha(), 50))          # 가운데 친구가 그대로 잘 보이게 아주 옅게
+        p.setBrush(bg)
+        p.setPen(QPen(QColor(T["sel"]), 2, Qt.DashLine))
         p.drawRoundedRect(r, 12, 12)
-        cx, cy = r.center().x(), r.center().y() - 16
-        sc = 0.9 + 0.1 * self._op
-        if not self._paw.isNull():
-            p.save()
-            p.setOpacity(self._op * 0.55)
-            p.translate(cx, cy)
-            p.scale(sc, sc)
-            p.drawPixmap(QPointF(-self._paw.width() / 2, -self._paw.height() / 2), self._paw)
-            p.restore()
+        # 안내 문구 위치: 빈 화면 가운데 친구가 보이면 그 바로 아래, 아니면 가운데
+        y = r.center().y() - 12
+        mw = self.window()
+        ev = getattr(mw, "empty_view", None)
+        if ev is not None and not ev.isHidden() and getattr(mw, "doc", None) is None:
+            pic = mw.empty_pic
+            bottom = ev.y() + pic.y() + pic.height() - 6
+            y = bottom
         f = QFont(self.font())
         f.setBold(True)
-        f.setPixelSize(15)
+        f.setPixelSize(14)
         p.setFont(f)
         p.setPen(QColor(T["text"]))
-        p.drawText(QRectF(r.left(), cy + 84, r.width(), 24), Qt.AlignCenter, "여기에 놓으면 열려요")
+        p.drawText(QRectF(r.left(), y, r.width(), 24), Qt.AlignCenter, "여기에 놓으면 열려요")
         p.end()
-
 
 def _qcolor_rgba(css: str) -> QColor:
     """'rgba(r, g, b, a)' (a는 0~255 정수) → QColor"""
@@ -4471,12 +4507,10 @@ class PDFClickPrinter(QMainWindow):
         if urls and any(u.toLocalFile().lower().endswith(".pdf") or is_hwp_path(u.toLocalFile())
                         for u in urls):
             event.acceptProposedAction()
-            self.empty_view.hide()          # 빈 화면 가운데 친구와 겹치지 않게 잠깐 숨김
             self.drop_hint.show_for(self.animal_key)
 
     def _end_drop_hint(self):
         self.drop_hint.hide_soft()
-        QTimer.singleShot(200, self._update_empty_view)   # (문서가 없으면) 가운데 친구 다시 보이기
 
     def dragLeaveEvent(self, event):
         self._end_drop_hint()
@@ -5277,11 +5311,17 @@ class PDFClickPrinter(QMainWindow):
             st = getattr(host, "_done_stamp", None)
             if st is None:
                 st = host._done_stamp = DoneStamp(host)
-            st.stamp(text, self.animal_key, QPoint(host.width() - 14, host.height() - 56))
+            st.stamp(text, self.animal_key, QPoint(host.width() - 18, host.height() - 52))
             return
         fw = self.friend_widget
         if not fw.isHidden():
-            anchor = QPoint(fw.x() + 14, fw.y() + fw.height() - 10)
+            # 말풍선 꼬리 끝 = 친구 머리 왼쪽 위쯤 (PetWidget은 그림 둘레에 좌우 20px, 아래 14px 여백)
+            head_top = fw.y() + fw.height() - 14 - 76
+            anchor = QPoint(fw.x() + 30, head_top + 14)
+        elif self.doc is None and not self.empty_view.isHidden():
+            ev, pic = self.empty_view, self.empty_pic     # 빈 화면 가운데 친구
+            g = pic.geometry().translated(ev.pos()).translated(self.page_container.mapTo(self, QPoint(0, 0)))
+            anchor = QPoint(g.x() + 40, g.y() + 40)
         else:
             bar = self.page_progress_bar.width() if self.page_progress_bar.isVisible() else 0
             anchor = QPoint(self.width() - bar - 14, self.height() - 12)
