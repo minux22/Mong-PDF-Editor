@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.07"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.08"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -429,8 +429,11 @@ def install_menu_fade(menu, ms_in: int = 600):
     menu._fade_in_anim = anim_in
 
     def on_show():
-        # 화면에 그려지기 전에(aboutToShow) 투명하게 만들고 바로 밝히기 시작
         anim_in.stop()
+        if not getattr(menu, "fade_enabled", True):   # 페이드 없이 바로 보이기
+            menu.setWindowOpacity(1.0)
+            return
+        # 화면에 그려지기 전에(aboutToShow) 투명하게 만들고 바로 밝히기 시작
         menu.setWindowOpacity(0.0)
         anim_in.start()
 
@@ -443,9 +446,10 @@ class FadeMenu(QMenu):
     (닫힌 '뒤에' 잔상을 띄우면 그 사이 한 프레임 동안 아무것도 없어서 깜빡임이 생긴다)
     잔상 창은 한 번만 만들어 두고 계속 다시 쓴다 — 새 창을 만들면 화면에 뜨기까지 시간이 걸려서."""
 
-    def __init__(self, parent=None, ms_out: int = 380):
+    def __init__(self, parent=None, ms_out: int = 190):
         super().__init__(parent)
         self._ms_out = ms_out
+        self.fade_enabled = True   # False면 페이드 없이 바로 뜨고 바로 사라짐 (열 때마다 정해서 연다)
         self._ghost = QLabel()
         self._ghost.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
         self._ghost.setAttribute(Qt.WA_TranslucentBackground)
@@ -460,7 +464,7 @@ class FadeMenu(QMenu):
         self._ghost_anim.finished.connect(self._ghost.hide)
 
     def setVisible(self, visible):
-        if not visible and self.isVisible() and not self.geometry().isEmpty():
+        if not visible and self.fade_enabled and self.isVisible() and not self.geometry().isEmpty():
             g = self._ghost
             self._ghost_anim.stop()
             g.setPixmap(self.grab())
@@ -4974,6 +4978,7 @@ class PDFClickPrinter(QMainWindow):
     def _show_main_menu(self):
         self._sync_menu_actions_enabled()
         pos = self.menu_btn.mapToGlobal(self.menu_btn.rect().bottomLeft())
+        self.main_menu.fade_enabled = False   # 왼쪽 위 [메뉴] 버튼: 페이드 없이 바로
         self.main_menu.exec_(pos)
 
     def apply_theme_styles(self):
@@ -5059,6 +5064,7 @@ class PDFClickPrinter(QMainWindow):
             pos = fw.mapToGlobal(QPoint(fw.width() - 20 + 20, (fw.height() - hint.height()) // 2))  # 그림 오른쪽 끝에서 20px
         else:
             pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
+        self.main_menu.fade_enabled = True    # 친구(빈 화면 가운데·오른쪽 아래 위젯): 페이드인/아웃
         self.main_menu.popup(pos)
 
     def maybe_first_run_theme(self):
