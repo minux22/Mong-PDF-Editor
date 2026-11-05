@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.04"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.05"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -412,7 +412,7 @@ class PetWidget(QWidget):
         p.end()
 
 
-def install_menu_fade(menu, ms_in: int = 140, ms_out: int = 160):
+def install_menu_fade(menu, ms_in: int = 300, ms_out: int = 380):
     """메뉴가 나타날 때 서서히 밝아지고(페이드인), 사라질 때 서서히 흐려지게(페이드아웃) 한다.
     사라질 때는 메뉴 자체를 붙잡아 두면 클릭·단축키 처리가 꼬일 수 있어서, 메뉴는 원래대로 바로 닫고
     닫히기 직전 모습을 찍은 '잔상' 창을 그 자리에 잠깐 띄워 흐려지게 만든다."""
@@ -5030,11 +5030,11 @@ class PDFClickPrinter(QMainWindow):
     def _open_menu_from_friend(self, fw, beside: bool = False):
         """친구를 누르면 메뉴를 띄운다.
         오른쪽 아래 위젯: 위젯 바로 위(오른쪽 맞춤) / 빈 화면 가운데 친구: 그림 오른쪽 옆(세로 가운데 맞춤).
-        (PetWidget은 그림 좌우에 20px 여백이 있으므로 그만큼 빼고 15px 띄운다)"""
+        (PetWidget은 그림 좌우에 20px 여백이 있으므로 그만큼 빼고 20px 띄운다)"""
         self._sync_menu_actions_enabled()
         hint = self.main_menu.sizeHint()
         if beside:
-            pos = fw.mapToGlobal(QPoint(fw.width() - 20 + 15, (fw.height() - hint.height()) // 2))  # 그림 오른쪽 끝에서 15px
+            pos = fw.mapToGlobal(QPoint(fw.width() - 20 + 20, (fw.height() - hint.height()) // 2))  # 그림 오른쪽 끝에서 20px
         else:
             pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
         self.main_menu.popup(pos)
