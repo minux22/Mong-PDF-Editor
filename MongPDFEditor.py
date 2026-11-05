@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.03"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.04"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -410,6 +410,48 @@ class PetWidget(QWidget):
         pm = self._closed if (now < self._blink_until and not self._closed.isNull()) else self._open
         p.drawPixmap(QPointF(-pw / 2, -ph), pm)
         p.end()
+
+
+def install_menu_fade(menu, ms_in: int = 140, ms_out: int = 160):
+    """메뉴가 나타날 때 서서히 밝아지고(페이드인), 사라질 때 서서히 흐려지게(페이드아웃) 한다.
+    사라질 때는 메뉴 자체를 붙잡아 두면 클릭·단축키 처리가 꼬일 수 있어서, 메뉴는 원래대로 바로 닫고
+    닫히기 직전 모습을 찍은 '잔상' 창을 그 자리에 잠깐 띄워 흐려지게 만든다."""
+    def on_show():
+        menu.setWindowOpacity(0.0)
+        anim = QPropertyAnimation(menu, b"windowOpacity", menu)
+        anim.setDuration(ms_in)
+        anim.setStartValue(0.0)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        menu._fade_in_anim = anim
+        QTimer.singleShot(0, anim.start)
+
+    def on_hide():
+        # (aboutToHide가 올 때 메뉴는 이미 숨김 상태지만, 위치와 모습은 그대로 찍을 수 있다)
+        if menu.geometry().isEmpty():
+            return
+        shot = menu.grab()
+        ghost = QLabel()
+        ghost.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint)
+        ghost.setAttribute(Qt.WA_TranslucentBackground)
+        ghost.setAttribute(Qt.WA_TransparentForMouseEvents)
+        ghost.setAttribute(Qt.WA_ShowWithoutActivating)
+        ghost.setAttribute(Qt.WA_DeleteOnClose)
+        ghost.setStyleSheet("background: transparent; border: none;")
+        ghost.setPixmap(shot)
+        ghost.setGeometry(menu.geometry())
+        ghost.setWindowOpacity(menu.windowOpacity())
+        ghost.show()
+        anim = QPropertyAnimation(ghost, b"windowOpacity", ghost)
+        anim.setDuration(ms_out)
+        anim.setStartValue(ghost.windowOpacity())
+        anim.setEndValue(0.0)
+        anim.setEasingCurve(QEasingCurve.InCubic)
+        anim.finished.connect(ghost.close)
+        anim.start()
+
+    menu.aboutToShow.connect(on_show)
+    menu.aboutToHide.connect(on_hide)
 
 
 def attach_paw_bar(progress, key: str):
@@ -3260,6 +3302,7 @@ class PDFClickPrinter(QMainWindow):
         top_bar.addWidget(self.menu_btn)
 
         self.main_menu = QMenu(self)
+        install_menu_fade(self.main_menu)  # 나타날 때·사라질 때 부드럽게
         self.open_action = self.main_menu.addAction("PDF 열기\tCtrl+O", self.open_pdf)
         self.save_action = self.main_menu.addAction("저장하기\tCtrl+S", self.save_pdf)
         self.save_as_action = self.main_menu.addAction("다른 이름으로 저장하기\tAlt+V", self.save_pdf_as)
@@ -4987,11 +5030,11 @@ class PDFClickPrinter(QMainWindow):
     def _open_menu_from_friend(self, fw, beside: bool = False):
         """친구를 누르면 메뉴를 띄운다.
         오른쪽 아래 위젯: 위젯 바로 위(오른쪽 맞춤) / 빈 화면 가운데 친구: 그림 오른쪽 옆(세로 가운데 맞춤).
-        (PetWidget은 그림 좌우에 20px 여백이 있어서, 그림 오른쪽 끝 바로 옆에 붙도록 여백만큼 당긴다)"""
+        (PetWidget은 그림 좌우에 20px 여백이 있으므로 그만큼 빼고 15px 띄운다)"""
         self._sync_menu_actions_enabled()
         hint = self.main_menu.sizeHint()
         if beside:
-            pos = fw.mapToGlobal(QPoint(fw.width() - 14, (fw.height() - hint.height()) // 2))
+            pos = fw.mapToGlobal(QPoint(fw.width() - 20 + 15, (fw.height() - hint.height()) // 2))  # 그림 오른쪽 끝에서 15px
         else:
             pos = fw.mapToGlobal(QPoint(fw.width() - hint.width() - 10, 4 - hint.height()))
         self.main_menu.popup(pos)
