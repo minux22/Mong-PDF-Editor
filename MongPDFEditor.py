@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.13"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.14"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -199,7 +199,7 @@ def qss_app() -> str:
     return f"""
         QToolTip {{ color: {T['text']}; background-color: {T['panel']}; border: 1px solid {T['line']}; padding: 3px 6px; }}
         QMenu {{ background-color: {T['panel']}; color: {T['text']}; border: 1px solid {T['line']}; border-radius: 8px; padding: 5px; }}
-        QMenu::item {{ padding: 5px 22px 5px 14px; border-radius: 6px; }}
+        QMenu::item {{ padding: 5px 22px 5px 32px; border-radius: 6px; }}
         QMenu::item:selected {{ background-color: {T['acc']}; color: {T['accInk']}; }}
         QMenu::item:disabled {{ color: {T['disabled_text']}; background: transparent; }}
         QMenu::separator {{ height: 1px; background: {T['line']}; margin: 5px 8px; }}
@@ -473,6 +473,29 @@ class FadeMenu(QMenu):
         self._ghost_anim.setEasingCurve(QEasingCurve.InCubic)
         self._ghost_anim.finished.connect(self._park_ghost)
         self._ghost_ready = False
+        # 마우스를 올린 항목 앞(왼쪽 여백)에 고른 친구의 발바닥을 직접 그려 넣는다.
+        # (메뉴 아이콘 기능을 쓰면 크기가 작게 고정되고 폭이 흔들려서, 여백을 미리 두고 그 위에 그림)
+        self._paw = QPixmap()
+        self.hovered.connect(lambda _a: self.update())
+
+    PAW_SIZE = 18
+
+    def set_paw(self, key: str):
+        pm = animal_pixmap(key, "paw")
+        self._paw = QPixmap() if pm.isNull() else pm.scaled(self.PAW_SIZE * 2, self.PAW_SIZE * 2,
+                                                             Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        a = self.activeAction()
+        if self._paw.isNull() or a is None or a.isSeparator() or not a.isEnabled():
+            return
+        r = self.actionGeometry(a)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        sz = self.PAW_SIZE
+        p.drawPixmap(QRectF(r.left() + 6, r.center().y() - sz / 2 + 1, sz, sz), self._paw, QRectF(self._paw.rect()))
+        p.end()
 
     def _ensure_ghost(self):
         """잔상 창을 화면 밖에 투명하게 '띄워 둔' 상태로 준비 (한 번만)."""
@@ -3569,6 +3592,7 @@ class PDFClickPrinter(QMainWindow):
         self.main_menu.addSeparator()
         self.close_doc_action = self.main_menu.addAction("문서 닫기\tCtrl+F4", self.close_document)
         self.quit_action = self.main_menu.addAction("종료\tCtrl+Q", self.close)
+        self.main_menu.set_paw(self.animal_key)   # 마우스를 올린 항목 앞에 발바닥
         # 실제 단축키 동작은 (메뉴가 열려있지 않아도 작동하도록) 아래쪽에 QShortcut으로 별도 등록됨
         # — 여기 텍스트의 '\t단축키'는 메뉴에 보여주기 위한 표시일 뿐, 실제 바인딩이 아니라서
         #   같은 키를 두 번 등록해 중복 실행되는 문제가 생기지 않는다.
@@ -5267,6 +5291,7 @@ class PDFClickPrinter(QMainWindow):
         self._update_empty_view()
         self.friend_widget.set_animal(key)
         self._refresh_friend_widget()
+        self.main_menu.set_paw(key)
 
     def set_friend_widget(self, on: bool):
         self.friend_widget_on = bool(on)
