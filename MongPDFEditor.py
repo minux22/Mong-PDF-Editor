@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.20"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.21"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6660,6 +6660,53 @@ def _build_vector_splash_pixmap() -> QPixmap:
     return pix
 
 
+def _compositing_available() -> bool:
+    """투명 창(WA_TranslucentBackground)이 제대로 보이는 환경인지. QApplication 생성 후 호출.
+    Windows: 항상 가능. Wayland: 컴포지터가 곧 디스플레이 서버라 항상 가능.
+    X11: 창 합성기가 실행 중인지 X 서버에 한 번 물어본다(1ms 안팎). 확인에 실패하면 False(흰 배경)."""
+    if sys.platform == "win32":
+        return True
+    if not sys.platform.startswith("linux"):
+        return False
+    try:
+        plat = QApplication.platformName().lower()
+    except Exception:
+        return False
+    if plat.startswith("wayland"):
+        return True
+    if plat != "xcb":
+        return False
+    try:   # 1) PyQt5의 X11 확장 모듈이 있으면 그것으로
+        from PyQt5.QtX11Extras import QX11Info
+        return bool(QX11Info.isCompositingManagerRunning())
+    except Exception:
+        pass
+    try:   # 2) 없으면 libX11에 직접: 화면 0의 _NET_WM_CM_S0 선택 소유자가 있으면 합성기 실행 중
+        import ctypes, ctypes.util
+        name = ctypes.util.find_library("X11")
+        if not name:
+            return False
+        x = ctypes.cdll.LoadLibrary(name)
+        x.XOpenDisplay.restype = ctypes.c_void_p
+        x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x.XDefaultScreen.argtypes = [ctypes.c_void_p]
+        x.XInternAtom.restype = ctypes.c_ulong
+        x.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+        x.XGetSelectionOwner.restype = ctypes.c_ulong
+        x.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        x.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        dpy = x.XOpenDisplay(None)
+        if not dpy:
+            return False
+        try:
+            atom = x.XInternAtom(dpy, f"_NET_WM_CM_S{x.XDefaultScreen(dpy)}".encode(), 0)
+            return x.XGetSelectionOwner(dpy, atom) != 0
+        finally:
+            x.XCloseDisplay(dpy)
+    except Exception:
+        return False
+
+
 class SplashCard(QWidget):
     """
     로고 카드를 프레임 없는 창에 그려서 보여주는 스플래시.
@@ -6667,17 +6714,16 @@ class SplashCard(QWidget):
     Windows: 투명 배경 창(WA_TranslucentBackground)으로 띄워서, 실제 바탕화면 위에
     카드가 떠 있는 것처럼 보이게 한다 (QSplashScreen은 불투명 배경이라 이 효과를 못 냄).
 
-    그 외 플랫폼(리눅스 등): 이 투명 효과는 데스크톱 컴포지팅이 켜져 있어야만 제대로
-    보이는데, 배포판/환경별로 편차가 커서 꺼져 있으면 카드 자체가 안 보이는 문제가
-    있었다. 로고 이미지 안에 이미 그림자가 그려져 있어서 굳이 "창"까지 투명할 필요는
-    없으므로, 이런 환경에서는 그냥 흰 배경으로 채운 평범한(불투명) 작은 창으로 띄운다
-    — 데스크톱에 떠 있는 느낌은 덜하지만, 로고와 그림자는 항상 그대로 보인다.
+    리눅스: 이 투명 효과는 데스크톱 컴포지팅이 켜져 있어야만 제대로 보이고, 꺼져 있으면
+    카드 자체가 안 보이는 문제가 있었다. 그래서 띄우기 직전에 컴포지팅 여부를 한 번 확인해
+    (_compositing_available), 켜져 있을 때만 투명 창으로, 아니면(또는 확인 실패 시)
+    흰 배경으로 채운 평범한(불투명) 작은 창으로 띄운다.
     """
 
     def __init__(self):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
-        self._use_translucent = (sys.platform == "win32")
+        self._use_translucent = _compositing_available()
         if self._use_translucent:
             self.setAttribute(Qt.WA_TranslucentBackground)
         self._pixmap = build_splash_pixmap()
