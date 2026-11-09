@@ -28,7 +28,7 @@ python -m PyInstaller --onedir --windowed --noupx --add-data "logo.png;." --add-
 - app_icon.png     : 예비 창 아이콘 (동물 그림을 못 찾을 때만 사용)
 - icon.ico         : exe 파일 자체의 아이콘 (탐색기·바로가기에 표시)
 - animals\         : 메뉴 > 테마...의 Friends 동물 그림 (동물마다 5장, 모두 50장)
-    <동물>_logo.png / _logo_closed.png : 스플래시 (글자 있는 그림 / 눈 감은 그림)
+    <동물>_logo.png / _logo_closed.png : 스플래시 (글자 있는 그림 / 눈 감은 그림 — 1.38부터 눈 감은 그림은 쓰지 않음)
     <동물>_body.png / _body_closed.png : 창 아이콘·프로그램 정보·빈 화면 (글자 없는 그림 / 눈 감은 그림)
     <동물>_paw.png                     : 진행창 발자국
 

@@ -59,7 +59,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
     QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QPolygonF, QIcon, QFont, QPalette, QFontMetrics,
-    QDesktopServices, QCursor, QFontInfo, QFontDatabase
+    QDesktopServices, QCursor
 )
 from PyQt5.QtCore import (
     Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.37"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.38"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3954,8 +3954,7 @@ class PDFClickPrinter(QMainWindow):
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
         # (QLabel + 스타일시트로 만들면 Windows에서 이 문구의 크기 계산 한 번에 1초 넘게 걸려
         #  시작이 느려졌다 — 직접 그리는 말풍선으로 바꿈)
-        self.wide_hint_label = _probe("Wide 안내: 만들기(크기 계산 포함)",
-                                      lambda: HintBubble("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container))
+        self.wide_hint_label = HintBubble("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
         self.wide_hint_label.hide()
         self._wide_hint_timer = QTimer(self)
         self._wide_hint_timer.setSingleShot(True)
@@ -5591,9 +5590,7 @@ class PDFClickPrinter(QMainWindow):
             self.empty_pic.set_animal(self.animal_key)
             self.empty_pic.setProperty("animal", self.animal_key)
         self.empty_pic.setVisible(self.empty_pic.has_image())
-        _probe("빈 화면: 스타일 적용(polish)", lbl.ensurePolished)
-        _probe("빈 화면: 크기 계산(sizeHint)", lbl.sizeHint)
-        _probe("빈 화면: adjustSize", lbl.adjustSize)
+        lbl.adjustSize()
         lbl.move(max(0, (self.page_container.width() - lbl.width()) // 2),
                  max(0, (self.page_container.height() - lbl.height()) // 2 - 20))
         lbl.show()
@@ -6866,8 +6863,6 @@ class SplashCard(QWidget):
             self.setAttribute(Qt.WA_TranslucentBackground)
         self._pixmap = build_splash_pixmap()
         key = saved_animal()
-        closed = animal_pixmap(key, "logo_closed") if not animal_pixmap(key, "logo").isNull() else QPixmap()
-        self._closed = closed if (not closed.isNull() and closed.size() == self._pixmap.size()) else QPixmap()
         self._animated = not animal_pixmap(key, "logo").isNull()   # 동물 로고일 때만 톡 튀어나오는 등장
         # 튀어 오를 때 위로 넘치는 자리(위)와 바닥 그림자 자리(아래)
         self._pad_top, self._pad_bottom = (40, 22) if self._animated else (0, 0)
@@ -6877,14 +6872,14 @@ class SplashCard(QWidget):
         # 동물 로고면 0에서 시작해야 함 — 1로 두면 show() 직후 첫 화면에 로고가 다 그려졌다가
         # play_intro()가 0으로 되돌리면서 사라져, 한 번 깜빡이는 것처럼 보인다.
         self._pop_t = 0.0 if self._animated else 1.0
-        self._blink = False
         self._center_on_screen()
 
     def play_intro(self):
-        """아래에서 통 튀어 올라 착지 → 잠깐 뒤 한 번 깜빡. 끝날 때까지(약 1.4초) 기다렸다 돌아온다."""
+        """아래에서 통 튀어 올라 착지. 끝날 때까지(약 1.1초) 기다렸다 돌아온다.
+        (1.38: 착지 뒤 눈 깜빡임은 뺐다 — 메인창이 그만큼 빨리 뜨도록)"""
         if not self._animated:
             return
-        POP_MS, BLINK_AT, BLINK_MS = 1100, 1250, 130
+        POP_MS, HOLD_MS = 1100, 40
         clock = QElapsedTimer()
         clock.start()
         loop = QEventLoop()
@@ -6894,16 +6889,15 @@ class SplashCard(QWidget):
         def tick():
             ms = clock.elapsed()
             self._pop_t = min(1.0, ms / POP_MS)
-            self._blink = BLINK_AT <= ms < BLINK_AT + BLINK_MS
             self.update()
-            if ms >= BLINK_AT + BLINK_MS + 60:
+            if ms >= POP_MS + HOLD_MS:
                 timer.stop()
                 loop.quit()
         timer.timeout.connect(tick)
         self._pop_t = 0.0
         timer.start()
         loop.exec_()
-        self._pop_t, self._blink = 1.0, False
+        self._pop_t = 1.0
         self.update()
 
     def _center_on_screen(self):
@@ -6936,8 +6930,7 @@ class SplashCard(QWidget):
         painter.setOpacity(max(0.0, min(1.0, op)))
         painter.translate(base_x, base_y + drop)
         painter.scale(sx, sy)
-        pm = self._closed if (self._blink and not self._closed.isNull()) else self._pixmap
-        painter.drawPixmap(QPointF(-pw / 2, -ph), pm)
+        painter.drawPixmap(QPointF(-pw / 2, -ph), self._pixmap)
 
 
 def _install_crash_handler():
@@ -6981,177 +6974,27 @@ def _apply_fixed_palette(app: QApplication):
     apply_app_theme(app)
 
 
-def _write_startup_timing(marks, prof=None):
-    """시작 시간 측정 결과를 바탕화면의 MongPDFEditor_startup.txt에 남긴다 (임시 기능).
-    바탕화면에 쓸 수 없으면 임시 폴더에. 성공하면 저장 경로, 모두 실패하면 실패 사유를 돌려준다.
-    (임시 폴더는 Microsoft Store판 파이썬 등에서 다른 곳으로 바꿔치기될 수 있어 바탕화면을 먼저 쓴다)"""
-    import tempfile
-    from PyQt5.QtCore import QStandardPaths
-    prev = 0.0
-    lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
-    for name, t in marks:
-        if t is None:            # 하위 항목(시간 칸 없이 이름만)
-            lines.append(f"{'':22s}{name}")
-            continue
-        lines.append(f"{t:6.2f}초  (+{t - prev:5.2f})  {name}")
-        prev = t
-    if prof is not None:   # 메인창 생성 프로파일: 누적 시간 순 / 자체 시간 순 상위 항목
-        try:
-            import io, pstats
-            for key, title in (("cumulative", "누적 시간 순 (하위 호출 포함)"), ("tottime", "자체 시간 순 (그 함수 안에서만)")):
-                buf = io.StringIO()
-                st = pstats.Stats(prof, stream=buf)
-                st.sort_stats(key).print_stats(20)
-                lines += ["", f"===== 메인창 생성 프로파일: {title} =====", buf.getvalue()]
-        except Exception as e:
-            lines.append(f"(프로파일 기록 실패: {e})")
-    dirs = [QStandardPaths.writableLocation(QStandardPaths.DesktopLocation), tempfile.gettempdir()]
-    err = ""
-    for d in dirs:
-        if not d:
-            continue
-        path = os.path.join(d, "MongPDFEditor_startup.txt")
-        try:
-            # 여러 번 실행한 결과를 비교할 수 있게 덧붙여 쓴다 (실행 시각 표시)
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(f"\n########## {time.strftime('%Y-%m-%d %H:%M:%S')} ##########\n")
-                f.write("\n".join(lines) + "\n")
-            return path, ""
-        except Exception as e:
-            err = f"{type(e).__name__}: {e}"
-    return "", err
-
-
-_PROBE_MARKS = []   # 임시 측정: 메인창 생성 중 개별 단계 시간
-
-
-def _probe(name, fn):
-    t = time.time()
-    r = fn()
-    _PROBE_MARKS.append((f"    └ {name}: {time.time() - t:.3f}초", None))
-    return r
-
-
-def _draw_probe(font, text="ESC 키를 누르면 이전 화면으로 돌아갑니다 Mong 0123"):
-    """임시 측정: 화면용 그림판(QPixmap)에 글자를 실제로 그려 본다."""
-    pm = QPixmap(400, 40)
-    pm.fill(Qt.white)
-    p = QPainter(pm)
-    p.setFont(font)
-    p.drawText(4, 28, text)
-    p.end()
-    return QFontInfo(font).family()
-
-
-def _start_font_file_prefetch():
-    """Windows: 기본 글꼴 파일(굴림 gulim.ttc 등)을 별도 스레드에서 미리 한 번 읽어 둔다.
-    처음 글자를 그릴 때 1초 가까이 멈추는 원인이 '글꼴 파일을 처음 읽는 비용'(보안 프로그램 검사 등)이라면,
-    파이썬 파일 읽기는 실행권(GIL)을 놓고 하므로 스플래시를 멈추지 않고 그 비용을 미리 치를 수 있다.
-    돌려주는 dict: thread, secs, files[(이름, MB)], err"""
-    import threading
-    info = {"files": []}
-
-    def run():
-        t = time.time()
-        try:
-            fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
-            for name in ("gulim.ttc",):
-                path = os.path.join(fonts_dir, name)
-                if not os.path.isfile(path):
-                    continue
-                n = 0
-                with open(path, "rb") as f:
-                    while True:
-                        chunk = f.read(1 << 20)
-                        if not chunk:
-                            break
-                        n += len(chunk)
-                info["files"].append((name, n / 1048576))
-        except Exception as e:
-            info["err"] = f"{type(e).__name__}: {e}"
-        info["secs"] = time.time() - t
-
-    th = threading.Thread(target=run, daemon=True)
-    info["thread"] = th
-    if sys.platform == "win32":
-        th.start()
-    else:
-        info["secs"] = 0.0
-    return info
-
-
-def _font_probe(marks, t0):
-    """임시 측정: 시작 화면에 쓰이는 글자 종류별로 처음 크기를 잴 때 걸리는 시간을 기록한다.
-    (화면 쪽 작업 줄에서 차례로 — 맨 앞 항목이 공통 준비 비용을 떠안는다)"""
-    base = QApplication.font()
-    bold = QFont(base)
-    bold.setBold(True)
-    probes = [
-        ("기본 글꼴 확인", lambda: QFontInfo(base).family()),
-        ("영문", lambda: QFontMetrics(base).horizontalAdvance("Single Two Wide 0123")),
-        ("한글", lambda: QFontMetrics(base).horizontalAdvance("메뉴 이전 다음 쪽 번호 검색 북마크 페이지")),
-        ("굵은 한글", lambda: QFontMetrics(bold).horizontalAdvance("ESC 키를 누르면 이전 화면으로 돌아갑니다")),
-        ("◀ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25c0")),
-        ("▶ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25b6")),
-        ("● 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25cf")),
-        ("그리기: 영문만(굴림)", lambda: _draw_probe(base, "Mong PDF Editor 0123 Single")),
-        ("그리기: 한글(맑은 고딕)", lambda: _draw_probe(QFont("Malgun Gothic", base.pointSize()), "ESC 키를 누르면 이전 화면으로 돌아갑니다")),
-        ("그리기: 한글(굴림)", lambda: _draw_probe(base, "ESC 키를 누르면 이전 화면으로 돌아갑니다")),
-        ("그리기: 굵은 한글(굴림)", lambda: _draw_probe(bold, "메뉴 이전 다음 쪽 번호 검색")),
-    ]
-    for name, fn in probes:
-        t = time.time()
-        try:
-            r = fn()
-        except Exception as e:
-            r = f"실패 {e}"
-        marks.append((f"    └ 첫 처리 {name}: {time.time() - t:.3f}초  ({r})", None))
-    marks.append(("글자 측정 끝", time.time() - t0))
-
-
 def main():
     _install_crash_handler()
     app = QApplication(sys.argv)
     _apply_fixed_palette(app)
 
-    # 첫 텍스트 렌더링이 특정 Windows PC에서 유독 느렸던 것을 우회하려고,
-    # (1.26 측정: 대부분은 🔍 이모지의 대체 글꼴을 찾느라 설치된 글꼴 722개를 훑는 데
-    #  0.6초, 기본 글꼴(굴림) 준비에 0.2초 — 이모지는 1.27에서 그림으로 바꿔 없앴다) 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을
-    # 줄인다. SplashCard 자체가 플랫폼에 따라 투명/불투명을 알아서 선택하므로 항상
-    # 띄워도 안전하다.
-    _t0 = time.time()
-    _marks = []   # 시작 시간 측정용 (임시): (구간 이름, 시작 후 경과 초)
-
-    def _mark(name):
-        _marks.append((name, time.time() - _t0))
-
+    # 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을 줄인다.
+    # (1.24~1.37 측정 결과, 이 Windows PC에서는 프로그램이 처음 글자를 그릴 때 글꼴·엔진과 무관하게
+    #  약 1초가 한 번 걸린다 — 피할 수 없는 비용이라 스플래시가 멈춰 있는 동안 치르게 한다.
+    #  그 과정에서 🔍·▾·‹ › 기호를 그림으로, Wide 안내·북마크 목록을 가벼운 방식으로 바꿨다.)
+    # SplashCard 자체가 플랫폼에 따라 투명/불투명을 알아서 선택하므로 항상 띄워도 안전하다.
     splash = SplashCard()
     splash.show()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
-    _mark("스플래시 표시")
-    _pref = _start_font_file_prefetch()   # 임시 측정 겸 시도: 글꼴 파일 미리 읽기
-    splash.play_intro()  # 동물 로고가 통 튀어 올라 착지하고 한 번 깜빡 (약 1.4초)
+    splash.play_intro()  # 동물 로고가 통 튀어 올라 착지 (약 1.1초)
     splash_shown_at = time.time()
-    _mark("스플래시 애니메이션 끝")
-    if _pref["thread"].is_alive() or _pref["thread"].ident:
-        _pref["thread"].join(5.0)
-    _mark(f"글꼴 파일 미리 읽기 대기 끝 (읽기 자체 {_pref.get('secs', -1):.2f}초, "
-          f"{', '.join(f'{n} {mb:.1f}MB' for n, mb in _pref['files']) or '파일 없음'}"
-          f"{', 실패: ' + _pref['err'] if _pref.get('err') else ''})")
 
-    _font_probe(_marks, _t0)   # 임시 측정: 글자 종류별 첫 처리 시간
-    import cProfile   # 임시 측정: 메인창 생성 프로파일
-    _prof = cProfile.Profile()
-    _prof.enable()
     win = PDFClickPrinter()
-    _prof.disable()
-    _mark("메인창 생성(PDFClickPrinter()) 끝")
-    _marks.extend(_PROBE_MARKS)
-    _PROBE_MARKS.clear()
     win.show()
-    _mark("win.show() 끝")
-    app.processEvents()   # 임시 측정: 메인창 첫 화면 그리기까지
-    _mark("메인창 첫 화면 그리기 끝")
+    # 메인창 첫 화면(첫 글자 그리기 포함)을 여기서 바로 그려 둔다 — 애니메이션이 끝나 스플래시가
+    # 멈춰 있는 동안 치르게 해서, 뒤이은 페이드아웃이 끊기지 않게 한다.
+    app.processEvents()
 
     # 스플래시 최소 표시 시간에는 사실 두 가지 목적이 섞여 있다:
     #  1) 리눅스 등 컴포지터가 실제로 한 프레임을 그릴 시간을 벌어주는 것(기술적 안전장치,
@@ -7184,8 +7027,6 @@ def main():
     fade_loop.exec_()
 
     splash.close()
-    _mark("스플래시 대기+페이드아웃 끝")
-    _write_startup_timing(_marks, _prof)   # 임시 측정: 확인 끝나면 제거
     QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
     sys.exit(app.exec_())
