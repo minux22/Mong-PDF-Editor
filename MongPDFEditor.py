@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.24"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.25"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6900,6 +6900,42 @@ def _write_startup_timing(marks, prof=None):
     return "", err
 
 
+def _start_font_warmup():
+    """프로그램에서 쓰는 글꼴(기본·굵게, 한글·영문·이모지)로 글자 크기 재기와 그리기를 한 번 해 둔다.
+    별도 스레드에서 QImage에 그리므로 화면(스플래시 애니메이션)은 멈추지 않는다.
+    돌려주는 dict: thread, secs(걸린 시간), err(실패 사유)."""
+    import threading
+    info = {}
+    base = QApplication.font()
+
+    def run():
+        t = time.time()
+        try:
+            img = QImage(64, 64, QImage.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            p = QPainter(img)
+            for bold in (False, True):
+                f = QFont(base)
+                f.setBold(bold)
+                for size in (9, 13, 15):
+                    f.setPixelSize(size)
+                    fm = QFontMetrics(f)
+                    for txt in ("ESC 키를 누르면 이전 화면으로 돌아갑니다", "Mong PDF Editor 0123", "\U0001F50D"):
+                        fm.horizontalAdvance(txt)
+                        fm.boundingRect(txt)
+                        p.setFont(f)
+                        p.drawText(0, 32, txt)
+            p.end()
+        except Exception as e:
+            info["err"] = f"{type(e).__name__}: {e}"
+        info["secs"] = time.time() - t
+
+    th = threading.Thread(target=run, daemon=True)
+    info["thread"] = th
+    th.start()
+    return info
+
+
 def main():
     _install_crash_handler()
     app = QApplication(sys.argv)
@@ -6919,9 +6955,14 @@ def main():
     splash.show()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
     _mark("스플래시 표시")
+    # Windows 일부 PC에서는 "처음으로 글자 크기를 재는 순간" 1초 가까이 멈춘다(폰트 준비).
+    # 스플래시 애니메이션이 도는 동안 별도 스레드에서 그 준비를 미리 끝내 둔다.
+    warm = _start_font_warmup()
     splash.play_intro()  # 동물 로고가 통 튀어 올라 착지하고 한 번 깜빡 (약 1.4초)
     splash_shown_at = time.time()
     _mark("스플래시 애니메이션 끝")
+    warm["thread"].join(5.0)   # 대부분 애니메이션 중에 이미 끝나 있어 기다림 없음
+    _mark(f"폰트 예열 대기 끝 (예열 자체 {warm.get('secs', -1):.2f}초{', 실패: ' + warm['err'] if warm.get('err') else ''})")
 
     # 임시 측정: 메인창 생성 과정을 함수 단위로 프로파일링 (결과는 기록 파일 아래에 덧붙임)
     import cProfile
