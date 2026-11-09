@@ -11,7 +11,7 @@
 ; ============================================================
 
 #define MyAppName "Mong PDF Editor"
-#define MyAppVersion "1.28"
+#define MyAppVersion "1.29"
 #define MyAppPublisher "Mong PDF Editor"
 #define MyAppExeName "Mong PDF Editor.exe"
 #define MyBuildDir "dist\Mong PDF Editor"

@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.28"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.29"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -5624,8 +5624,14 @@ class PDFClickPrinter(QMainWindow):
         title = QLabel(f"<b style='font-size:15px'>{APP_TITLE}</b><br>버전 {APP_VERSION}")
         title.setAlignment(Qt.AlignCenter)
         lay.addWidget(title)
-        desc = QLabel("PDF 뷰어/페이지 편집기 (GPL-3.0) by 민준기•한효진")
+        desc = QLabel("PDF 뷰어/페이지 편집기 (GPL-3.0) by Min")
         desc.setAlignment(Qt.AlignCenter)
+        f = desc.font()                       # 기본 글자보다 한 단계 작게
+        if f.pointSizeF() > 0:
+            f.setPointSizeF(f.pointSizeF() - 1)
+        else:
+            f.setPixelSize(max(8, f.pixelSize() - 1))
+        desc.setFont(f)
         desc.setStyleSheet(f"color: {THEME['dim']};")
         lay.addWidget(desc)
         btns = QDialogButtonBox(QDialogButtonBox.Ok)
