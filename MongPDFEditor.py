@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.41"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.42"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -324,9 +324,9 @@ class PetWidget(QWidget):
     """동물 그림이 숨쉬고, 깜빡이고, 가끔 콩 뛰고, 누르면 갸웃하는 위젯.
     프레임 그림(<동물>_sniff_01.png …)이 있는 동물은 가끔 콩 뛰기 대신 '코 킁킁' 동작도 한다."""
     HOP_MS, TILT_MS, BLINK_MS = 750, 900, 130
-    # 코 킁킁: (프레임 번호, 표시 시간 ms). 0 = 기본 그림. 앉기 → 고개 숙여 킁킁 ×2 → 고개 들기 → 앉기
-    SNIFF_SEQ = [(1, 90), (2, 90), (3, 110), (4, 150), (5, 130), (6, 150), (7, 130),
-                 (4, 150), (5, 130), (6, 150), (7, 130), (8, 100), (9, 90), (10, 90)]
+    # 코 킁킁: 프레임 그림 <동물>_sniff_01.png, _02.png … 를 차례로 1초에 12장(장당 83ms)으로 보여 준다.
+    # 앞뒤는 기본 그림. (포메라니안: 14장 — 고개 숙이기 → 킁킁하며 꼬리 흔들기 → 고개 들기)
+    SNIFF_FRAME_MS = 83
     SNIFF_CHANCE = 0.3   # 콩 뛸 차례가 왔을 때 대신 킁킁할 확률
     clicked = pyqtSignal()
 
@@ -356,18 +356,17 @@ class PetWidget(QWidget):
         # 코 킁킁 프레임 (기본 그림과 같은 비율로 줄임 — 프레임 그림은 기본 그림과 높이·바닥선이 같다)
         raw = animal_pixmap(key, "body")
         k = self._open.height() / raw.height() if (not raw.isNull() and raw.height()) else 1.0
-        frames = {}
-        for n in range(1, 11):
+        self._sniff, t = [], 0
+        for n in range(1, 100):
             pm = animal_pixmap(key, f"sniff_{n:02d}")
             if pm.isNull():
-                frames = {}
                 break
-            frames[n] = pm if abs(k - 1.0) < 1e-3 else pm.scaledToHeight(round(pm.height() * k), Qt.SmoothTransformation)
-        self._sniff, t = [], 0
-        if frames:
-            for n, ms in self.SNIFF_SEQ:
-                t += ms
-                self._sniff.append((frames[n], t))
+            if abs(k - 1.0) >= 1e-3:
+                pm = pm.scaledToHeight(round(pm.height() * k), Qt.SmoothTransformation)
+            t += self.SNIFF_FRAME_MS
+            self._sniff.append((pm, t))
+        if len(self._sniff) < 4:          # 그림이 너무 적으면 동작으로 쓰지 않음
+            self._sniff, t = [], 0
         self._sniff_ms = t
         w = self._open.width() if not self._open.isNull() else 0
         h = self._open.height() if not self._open.isNull() else 0
