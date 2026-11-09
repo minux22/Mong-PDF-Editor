@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.26"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.27"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3735,9 +3735,12 @@ class PDFClickPrinter(QMainWindow):
         top_bar.addStretch()
 
         # ---- 텍스트 검색 (Single/Two/Wide 버튼 바로 왼쪽) ----
-        search_icon = QLabel("\U0001F50D")  # 🔍
-        search_icon.setStyleSheet("font-size: 13px; padding-right: 2px;")
-        top_bar.addWidget(search_icon)
+        # 돋보기는 이모지(🔍) 대신 직접 그린 그림 — Windows에서 이모지 글꼴을 찾느라
+        # 설치된 글꼴 전체를 훑으며 시작이 0.6초쯤 늦어지던 문제가 있었다.
+        self.search_icon = QLabel()
+        self.search_icon.setContentsMargins(0, 0, 3, 0)
+        self._update_search_icon()
+        top_bar.addWidget(self.search_icon)
         self.search_input = EnterSafeLineEdit()
         self.search_input.setPlaceholderText("검색")
         self.search_input.setFixedWidth(140)
@@ -5353,9 +5356,30 @@ class PDFClickPrinter(QMainWindow):
         self.main_menu.fade_enabled = False   # 왼쪽 위 [메뉴] 버튼: 페이드 없이 바로
         self.main_menu.exec_(pos)
 
+    def _update_search_icon(self):
+        """검색란 앞 돋보기 그림 (테마 글자색, 고해상도 화면 대응)."""
+        dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+        size = 15
+        pm = QPixmap(int(size * dpr), int(size * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor(THEME["dim"]))
+        pen.setWidthF(1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QRectF(1.5, 1.5, 8.5, 8.5))      # 렌즈
+        p.drawLine(QPointF(9.0, 9.0), QPointF(13.2, 13.2))  # 손잡이
+        p.end()
+        self.search_icon.setPixmap(pm)
+
     def apply_theme_styles(self):
         """현재 테마(THEME)로 화면의 모든 위젯 스타일을 (다시) 입힌다. 테마를 바꿀 때마다 호출된다."""
         T = THEME
+        if hasattr(self, "search_icon"):
+            self._update_search_icon()
         for b in (self.menu_btn, self.prev_btn, self.next_btn):
             b.setStyleSheet(qss_compact_btn())
         for e in (self.page_input, self.search_input):
@@ -6903,60 +6927,14 @@ def _write_startup_timing(marks, prof=None):
     return "", err
 
 
-def _start_font_warmup():
-    """프로그램에서 쓰는 글꼴로 글자 크기 재기와 그리기를 한 번 해 둔다 (별도 스레드).
-    임시 측정: 단계별(영문/한글/굵은 한글/이모지/그리기/글꼴 목록) 걸린 시간을 info['steps']에 남긴다.
-    돌려주는 dict: thread, secs(전체), steps[(이름, 초)], err(실패 사유)."""
-    import threading
-    info = {"steps": []}
-    base = QApplication.font()
-
-    def step(name, fn):
-        t = time.time()
-        r = fn()
-        info["steps"].append((name, time.time() - t, r))
-
-    def run():
-        t0 = time.time()
-        try:
-            f = QFont(base)
-            f.setPixelSize(13)
-            fb = QFont(f)
-            fb.setBold(True)
-            step("기본 글꼴 확인", lambda: f"{base.family()} → {QFontInfo(f).family()}")
-            step("영문 크기 재기", lambda: QFontMetrics(f).horizontalAdvance("Mong PDF Editor 0123"))
-            step("한글 크기 재기", lambda: QFontMetrics(f).horizontalAdvance("ESC 키를 누르면 이전 화면으로"))
-            step("굵은 한글 크기 재기", lambda: QFontMetrics(fb).horizontalAdvance("ESC 키를 누르면 이전 화면으로"))
-            step("이모지(🔍) 크기 재기", lambda: QFontMetrics(f).horizontalAdvance("\U0001F50D"))
-            img = QImage(400, 40, QImage.Format_ARGB32_Premultiplied)
-            img.fill(0)
-            p = QPainter(img)
-
-            def draw(font, txt):
-                p.setFont(font)
-                p.drawText(0, 30, txt)
-            step("영문 그리기", lambda: draw(f, "Mong PDF Editor 0123"))
-            step("한글 그리기", lambda: draw(fb, "ESC 키를 누르면 이전 화면으로"))
-            step("이모지 그리기", lambda: draw(f, "\U0001F50D"))
-            p.end()
-            step("설치된 글꼴 수", lambda: len(QFontDatabase().families()))
-        except Exception as e:
-            info["err"] = f"{type(e).__name__}: {e}"
-        info["secs"] = time.time() - t0
-
-    th = threading.Thread(target=run, daemon=True)
-    info["thread"] = th
-    th.start()
-    return info
-
-
 def main():
     _install_crash_handler()
     app = QApplication(sys.argv)
     _apply_fixed_palette(app)
 
-    # 첫 텍스트 렌더링이 특정 Windows PC에서 유독 느렸던 것(보안 프로그램의 폰트 파일
-    # 검사로 추정)을 우회하려고, 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을
+    # 첫 텍스트 렌더링이 특정 Windows PC에서 유독 느렸던 것을 우회하려고,
+    # (1.26 측정: 대부분은 🔍 이모지의 대체 글꼴을 찾느라 설치된 글꼴 722개를 훑는 데
+    #  0.6초, 기본 글꼴(굴림) 준비에 0.2초 — 이모지는 1.27에서 그림으로 바꿔 없앴다) 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을
     # 줄인다. SplashCard 자체가 플랫폼에 따라 투명/불투명을 알아서 선택하므로 항상
     # 띄워도 안전하다.
     _t0 = time.time()
@@ -6969,23 +6947,11 @@ def main():
     splash.show()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
     _mark("스플래시 표시")
-    # Windows 일부 PC에서는 "처음으로 글자 크기를 재는 순간" 1초 가까이 멈춘다(폰트 준비).
-    # 스플래시 애니메이션이 도는 동안 별도 스레드에서 그 준비를 미리 끝내 둔다.
-    warm = _start_font_warmup()
     splash.play_intro()  # 동물 로고가 통 튀어 올라 착지하고 한 번 깜빡 (약 1.4초)
     splash_shown_at = time.time()
     _mark("스플래시 애니메이션 끝")
-    warm["thread"].join(5.0)   # 대부분 애니메이션 중에 이미 끝나 있어 기다림 없음
-    _mark(f"폰트 예열 대기 끝 (예열 자체 {warm.get('secs', -1):.2f}초{', 실패: ' + warm['err'] if warm.get('err') else ''})")
-    for _n, _sec, _r in warm.get("steps", []):   # 임시 측정: 예열 단계별 시간
-        _marks.append((f"    └ 예열 {_n}: {_sec:.3f}초  ({_r})", None))
 
-    # 임시 측정: 메인창 생성 과정을 함수 단위로 프로파일링 (결과는 기록 파일 아래에 덧붙임)
-    import cProfile
-    _prof = cProfile.Profile()
-    _prof.enable()
     win = PDFClickPrinter()
-    _prof.disable()
     _mark("메인창 생성(PDFClickPrinter()) 끝")
     win.show()
     _mark("win.show() 끝")
@@ -7022,9 +6988,7 @@ def main():
 
     splash.close()
     _mark("스플래시 대기+페이드아웃 끝")
-    _timing_path, _timing_err = _write_startup_timing(_marks, _prof)
-    # 임시 측정 기능: 기록 위치(또는 실패 사유)를 상태 표시줄에 잠깐 보여준다
-    win.status_label.setText(f"시작 시간 기록: {_timing_path}" if _timing_path else f"시작 시간 기록 실패 — {_timing_err}")
+    _write_startup_timing(_marks)   # 임시 측정: 확인 끝나면 제거
     QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
     sys.exit(app.exec_())
