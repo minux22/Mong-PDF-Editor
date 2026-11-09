@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.32"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.33"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3926,7 +3926,9 @@ class PDFClickPrinter(QMainWindow):
                 font-weight: bold;
             }
         """)
-        self.wide_hint_label.adjustSize()
+        _probe("Wide 안내: 스타일 적용(polish)", self.wide_hint_label.ensurePolished)
+        _probe("Wide 안내: 크기 계산(sizeHint)", self.wide_hint_label.sizeHint)
+        _probe("Wide 안내: adjustSize", self.wide_hint_label.adjustSize)
         self.wide_hint_label.hide()
         self._wide_hint_timer = QTimer(self)
         self._wide_hint_timer.setSingleShot(True)
@@ -5562,7 +5564,9 @@ class PDFClickPrinter(QMainWindow):
             self.empty_pic.set_animal(self.animal_key)
             self.empty_pic.setProperty("animal", self.animal_key)
         self.empty_pic.setVisible(self.empty_pic.has_image())
-        lbl.adjustSize()
+        _probe("빈 화면: 스타일 적용(polish)", lbl.ensurePolished)
+        _probe("빈 화면: 크기 계산(sizeHint)", lbl.sizeHint)
+        _probe("빈 화면: adjustSize", lbl.adjustSize)
         lbl.move(max(0, (self.page_container.width() - lbl.width()) // 2),
                  max(0, (self.page_container.height() - lbl.height()) // 2 - 20))
         lbl.show()
@@ -6991,6 +6995,16 @@ def _write_startup_timing(marks, prof=None):
     return "", err
 
 
+_PROBE_MARKS = []   # 임시 측정: 메인창 생성 중 개별 단계 시간
+
+
+def _probe(name, fn):
+    t = time.time()
+    r = fn()
+    _PROBE_MARKS.append((f"    └ {name}: {time.time() - t:.3f}초", None))
+    return r
+
+
 def _font_probe(marks, t0):
     """임시 측정: 시작 화면에 쓰이는 글자 종류별로 처음 크기를 잴 때 걸리는 시간을 기록한다.
     (화면 쪽 작업 줄에서 차례로 — 맨 앞 항목이 공통 준비 비용을 떠안는다)"""
@@ -7047,6 +7061,8 @@ def main():
     win = PDFClickPrinter()
     _prof.disable()
     _mark("메인창 생성(PDFClickPrinter()) 끝")
+    _marks.extend(_PROBE_MARKS)
+    _PROBE_MARKS.clear()
     win.show()
     _mark("win.show() 끝")
 
