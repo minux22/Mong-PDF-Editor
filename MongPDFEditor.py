@@ -70,7 +70,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.21"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.22"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6844,20 +6844,29 @@ def _apply_fixed_palette(app: QApplication):
 
 
 def _write_startup_timing(marks):
-    """시작 시간 측정 결과를 임시 폴더의 MongPDFEditor_startup.txt에 남긴다 (실패해도 무시).
-    구간별로 '시작 후 몇 초'와 '앞 단계 대비 걸린 시간'을 적는다."""
-    try:
-        import tempfile
-        path = os.path.join(tempfile.gettempdir(), "MongPDFEditor_startup.txt")
-        prev = 0.0
-        lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
-        for name, t in marks:
-            lines.append(f"{t:6.2f}초  (+{t - prev:5.2f})  {name}")
-            prev = t
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n".join(lines) + "\n")
-    except Exception:
-        pass
+    """시작 시간 측정 결과를 바탕화면의 MongPDFEditor_startup.txt에 남긴다 (임시 기능).
+    바탕화면에 쓸 수 없으면 임시 폴더에. 성공하면 저장 경로, 모두 실패하면 실패 사유를 돌려준다.
+    (임시 폴더는 Microsoft Store판 파이썬 등에서 다른 곳으로 바꿔치기될 수 있어 바탕화면을 먼저 쓴다)"""
+    import tempfile
+    from PyQt5.QtCore import QStandardPaths
+    prev = 0.0
+    lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
+    for name, t in marks:
+        lines.append(f"{t:6.2f}초  (+{t - prev:5.2f})  {name}")
+        prev = t
+    dirs = [QStandardPaths.writableLocation(QStandardPaths.DesktopLocation), tempfile.gettempdir()]
+    err = ""
+    for d in dirs:
+        if not d:
+            continue
+        path = os.path.join(d, "MongPDFEditor_startup.txt")
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("\n".join(lines) + "\n")
+            return path, ""
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+    return "", err
 
 
 def main():
@@ -6920,7 +6929,9 @@ def main():
 
     splash.close()
     _mark("스플래시 대기+페이드아웃 끝")
-    _write_startup_timing(_marks)
+    _timing_path, _timing_err = _write_startup_timing(_marks)
+    # 임시 측정 기능: 기록 위치(또는 실패 사유)를 상태 표시줄에 잠깐 보여준다
+    win.status_label.setText(f"시작 시간 기록: {_timing_path}" if _timing_path else f"시작 시간 기록 실패 — {_timing_err}")
     QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
     sys.exit(app.exec_())
