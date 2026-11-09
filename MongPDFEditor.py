@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.30"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.31"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6989,6 +6989,31 @@ def _write_startup_timing(marks, prof=None):
     return "", err
 
 
+def _font_probe(marks, t0):
+    """임시 측정: 시작 화면에 쓰이는 글자 종류별로 처음 크기를 잴 때 걸리는 시간을 기록한다.
+    (화면 쪽 작업 줄에서 차례로 — 맨 앞 항목이 공통 준비 비용을 떠안는다)"""
+    base = QApplication.font()
+    bold = QFont(base)
+    bold.setBold(True)
+    probes = [
+        ("기본 글꼴 확인", lambda: QFontInfo(base).family()),
+        ("영문", lambda: QFontMetrics(base).horizontalAdvance("Single Two Wide 0123")),
+        ("한글", lambda: QFontMetrics(base).horizontalAdvance("메뉴 이전 다음 쪽 번호 검색 북마크 페이지")),
+        ("굵은 한글", lambda: QFontMetrics(bold).horizontalAdvance("ESC 키를 누르면 이전 화면으로 돌아갑니다")),
+        ("◀ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25c0")),
+        ("▶ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25b6")),
+        ("● 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25cf")),
+    ]
+    for name, fn in probes:
+        t = time.time()
+        try:
+            r = fn()
+        except Exception as e:
+            r = f"실패 {e}"
+        marks.append((f"    └ 첫 처리 {name}: {time.time() - t:.3f}초  ({r})", None))
+    marks.append(("글자 측정 끝", time.time() - t0))
+
+
 def main():
     _install_crash_handler()
     app = QApplication(sys.argv)
@@ -7013,6 +7038,7 @@ def main():
     splash_shown_at = time.time()
     _mark("스플래시 애니메이션 끝")
 
+    _font_probe(_marks, _t0)   # 임시 측정: 글자 종류별 첫 처리 시간
     win = PDFClickPrinter()
     _mark("메인창 생성(PDFClickPrinter()) 끝")
     win.show()
