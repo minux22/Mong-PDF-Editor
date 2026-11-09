@@ -53,7 +53,8 @@ from PyQt5.QtWidgets import (
     QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
-    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton, QAbstractButton
+    QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton, QAbstractButton,
+    QFrame, QStyledItemDelegate
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
@@ -70,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.23"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.24"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -1023,19 +1024,39 @@ class PageScrollArea(QScrollArea):
         super().keyPressEvent(event)
 
 
+class _RowPadDelegate(QStyledItemDelegate):
+    """목록 항목 위아래에 여백(px)을 더한다 — 스타일시트의 '::item { padding: Npx 0 }'과 같은 효과."""
+
+    def __init__(self, pad, parent=None):
+        super().__init__(parent)
+        self._pad = pad
+
+    def sizeHint(self, option, index):
+        sz = super().sizeHint(option, index)
+        return QSize(sz.width(), sz.height() + self._pad * 2)
+
+
 class BookmarkTree(QTreeWidget):
     """북마크 목록. 휠 이벤트를 이 목록 안에서만 처리하고, 절대 다른 위젯(페이지 뷰어)으로 새어나가지 않도록 한다."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        # 스타일시트 대신 팔레트·테두리 설정·항목 높이 위임자로 같은 모양을 낸다.
+        # (Windows에서 이 목록에 setStyleSheet를 걸면 그 한 번에 0.7초 가까이 걸려 시작이 느려졌음)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setItemDelegate(_RowPadDelegate(2, self))
         self.apply_theme()
 
     def apply_theme(self):
-        # 옆의 페이지 뷰와 구분되도록 사이드 패널 색(panel2)을 쓴다
-        self.setStyleSheet(f"""
-            QTreeWidget {{ background-color: {THEME['panel2']}; border: none; color: {THEME['text']}; }}
-            QTreeWidget::item {{ padding: 2px 0px; }}
-        """)
+        # 옆의 페이지 뷰와 구분되도록 사이드 패널 색(panel2)을 쓴다 — 배경은 paintEvent에서 직접 칠함.
+        # (팔레트로 지정하면 테마를 바꿀 때 앱 전체 스타일 재적용에 덮여 버린다. 글자색은 앱 팔레트를 따름)
+        self.viewport().update()
+
+    def paintEvent(self, event):
+        p = QPainter(self.viewport())
+        p.fillRect(event.rect(), QColor(THEME["panel2"]))
+        p.end()
+        super().paintEvent(event)
 
     def wheelEvent(self, event):
         super().wheelEvent(event)
