@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.31"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.32"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6970,7 +6970,7 @@ def _write_startup_timing(marks, prof=None):
             for key, title in (("cumulative", "누적 시간 순 (하위 호출 포함)"), ("tottime", "자체 시간 순 (그 함수 안에서만)")):
                 buf = io.StringIO()
                 st = pstats.Stats(prof, stream=buf)
-                st.sort_stats(key).print_stats(35)
+                st.sort_stats(key).print_stats(20)
                 lines += ["", f"===== 메인창 생성 프로파일: {title} =====", buf.getvalue()]
         except Exception as e:
             lines.append(f"(프로파일 기록 실패: {e})")
@@ -6981,7 +6981,9 @@ def _write_startup_timing(marks, prof=None):
             continue
         path = os.path.join(d, "MongPDFEditor_startup.txt")
         try:
-            with open(path, "w", encoding="utf-8") as f:
+            # 여러 번 실행한 결과를 비교할 수 있게 덧붙여 쓴다 (실행 시각 표시)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"\n########## {time.strftime('%Y-%m-%d %H:%M:%S')} ##########\n")
                 f.write("\n".join(lines) + "\n")
             return path, ""
         except Exception as e:
@@ -7039,7 +7041,11 @@ def main():
     _mark("스플래시 애니메이션 끝")
 
     _font_probe(_marks, _t0)   # 임시 측정: 글자 종류별 첫 처리 시간
+    import cProfile   # 임시 측정: 메인창 생성 프로파일
+    _prof = cProfile.Profile()
+    _prof.enable()
     win = PDFClickPrinter()
+    _prof.disable()
     _mark("메인창 생성(PDFClickPrinter()) 끝")
     win.show()
     _mark("win.show() 끝")
@@ -7076,7 +7082,7 @@ def main():
 
     splash.close()
     _mark("스플래시 대기+페이드아웃 끝")
-    _write_startup_timing(_marks)   # 임시 측정: 확인 끝나면 제거
+    _write_startup_timing(_marks, _prof)   # 임시 측정: 확인 끝나면 제거
     QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
     sys.exit(app.exec_())
