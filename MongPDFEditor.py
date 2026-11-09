@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.36"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.37"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -7032,15 +7032,15 @@ def _probe(name, fn):
     return r
 
 
-def _draw_probe(font):
+def _draw_probe(font, text="ESC 키를 누르면 이전 화면으로 돌아갑니다 Mong 0123"):
     """임시 측정: 화면용 그림판(QPixmap)에 글자를 실제로 그려 본다."""
     pm = QPixmap(400, 40)
     pm.fill(Qt.white)
     p = QPainter(pm)
     p.setFont(font)
-    p.drawText(4, 28, "ESC 키를 누르면 이전 화면으로 돌아갑니다 Mong 0123")
+    p.drawText(4, 28, text)
     p.end()
-    return "ok"
+    return QFontInfo(font).family()
 
 
 def _start_font_file_prefetch():
@@ -7094,8 +7094,10 @@ def _font_probe(marks, t0):
         ("◀ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25c0")),
         ("▶ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25b6")),
         ("● 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25cf")),
-        ("첫 글자 그리기(일반)", lambda: _draw_probe(base)),
-        ("첫 글자 그리기(굵게)", lambda: _draw_probe(bold)),
+        ("그리기: 영문만(굴림)", lambda: _draw_probe(base, "Mong PDF Editor 0123 Single")),
+        ("그리기: 한글(맑은 고딕)", lambda: _draw_probe(QFont("Malgun Gothic", base.pointSize()), "ESC 키를 누르면 이전 화면으로 돌아갑니다")),
+        ("그리기: 한글(굴림)", lambda: _draw_probe(base, "ESC 키를 누르면 이전 화면으로 돌아갑니다")),
+        ("그리기: 굵은 한글(굴림)", lambda: _draw_probe(bold, "메뉴 이전 다음 쪽 번호 검색")),
     ]
     for name, fn in probes:
         t = time.time()
