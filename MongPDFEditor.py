@@ -59,7 +59,7 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
     QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QIcon, QFont, QPalette, QFontMetrics,
-    QDesktopServices, QCursor
+    QDesktopServices, QCursor, QFontInfo, QFontDatabase
 )
 from PyQt5.QtCore import (
     Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.25"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.26"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6873,6 +6873,9 @@ def _write_startup_timing(marks, prof=None):
     prev = 0.0
     lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
     for name, t in marks:
+        if t is None:            # 하위 항목(시간 칸 없이 이름만)
+            lines.append(f"{'':22s}{name}")
+            continue
         lines.append(f"{t:6.2f}초  (+{t - prev:5.2f})  {name}")
         prev = t
     if prof is not None:   # 메인창 생성 프로파일: 누적 시간 순 / 자체 시간 순 상위 항목
@@ -6901,34 +6904,45 @@ def _write_startup_timing(marks, prof=None):
 
 
 def _start_font_warmup():
-    """프로그램에서 쓰는 글꼴(기본·굵게, 한글·영문·이모지)로 글자 크기 재기와 그리기를 한 번 해 둔다.
-    별도 스레드에서 QImage에 그리므로 화면(스플래시 애니메이션)은 멈추지 않는다.
-    돌려주는 dict: thread, secs(걸린 시간), err(실패 사유)."""
+    """프로그램에서 쓰는 글꼴로 글자 크기 재기와 그리기를 한 번 해 둔다 (별도 스레드).
+    임시 측정: 단계별(영문/한글/굵은 한글/이모지/그리기/글꼴 목록) 걸린 시간을 info['steps']에 남긴다.
+    돌려주는 dict: thread, secs(전체), steps[(이름, 초)], err(실패 사유)."""
     import threading
-    info = {}
+    info = {"steps": []}
     base = QApplication.font()
 
-    def run():
+    def step(name, fn):
         t = time.time()
+        r = fn()
+        info["steps"].append((name, time.time() - t, r))
+
+    def run():
+        t0 = time.time()
         try:
-            img = QImage(64, 64, QImage.Format_ARGB32_Premultiplied)
+            f = QFont(base)
+            f.setPixelSize(13)
+            fb = QFont(f)
+            fb.setBold(True)
+            step("기본 글꼴 확인", lambda: f"{base.family()} → {QFontInfo(f).family()}")
+            step("영문 크기 재기", lambda: QFontMetrics(f).horizontalAdvance("Mong PDF Editor 0123"))
+            step("한글 크기 재기", lambda: QFontMetrics(f).horizontalAdvance("ESC 키를 누르면 이전 화면으로"))
+            step("굵은 한글 크기 재기", lambda: QFontMetrics(fb).horizontalAdvance("ESC 키를 누르면 이전 화면으로"))
+            step("이모지(🔍) 크기 재기", lambda: QFontMetrics(f).horizontalAdvance("\U0001F50D"))
+            img = QImage(400, 40, QImage.Format_ARGB32_Premultiplied)
             img.fill(0)
             p = QPainter(img)
-            for bold in (False, True):
-                f = QFont(base)
-                f.setBold(bold)
-                for size in (9, 13, 15):
-                    f.setPixelSize(size)
-                    fm = QFontMetrics(f)
-                    for txt in ("ESC 키를 누르면 이전 화면으로 돌아갑니다", "Mong PDF Editor 0123", "\U0001F50D"):
-                        fm.horizontalAdvance(txt)
-                        fm.boundingRect(txt)
-                        p.setFont(f)
-                        p.drawText(0, 32, txt)
+
+            def draw(font, txt):
+                p.setFont(font)
+                p.drawText(0, 30, txt)
+            step("영문 그리기", lambda: draw(f, "Mong PDF Editor 0123"))
+            step("한글 그리기", lambda: draw(fb, "ESC 키를 누르면 이전 화면으로"))
+            step("이모지 그리기", lambda: draw(f, "\U0001F50D"))
             p.end()
+            step("설치된 글꼴 수", lambda: len(QFontDatabase().families()))
         except Exception as e:
             info["err"] = f"{type(e).__name__}: {e}"
-        info["secs"] = time.time() - t
+        info["secs"] = time.time() - t0
 
     th = threading.Thread(target=run, daemon=True)
     info["thread"] = th
@@ -6963,6 +6977,8 @@ def main():
     _mark("스플래시 애니메이션 끝")
     warm["thread"].join(5.0)   # 대부분 애니메이션 중에 이미 끝나 있어 기다림 없음
     _mark(f"폰트 예열 대기 끝 (예열 자체 {warm.get('secs', -1):.2f}초{', 실패: ' + warm['err'] if warm.get('err') else ''})")
+    for _n, _sec, _r in warm.get("steps", []):   # 임시 측정: 예열 단계별 시간
+        _marks.append((f"    └ 예열 {_n}: {_sec:.3f}초  ({_r})", None))
 
     # 임시 측정: 메인창 생성 과정을 함수 단위로 프로파일링 (결과는 기록 파일 아래에 덧붙임)
     import cProfile
