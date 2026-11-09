@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.42"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.43"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -321,13 +321,8 @@ POP_FRAMES = [(0, 90, 0.6, 0.6, 0), (0.45, -22, 1.04, 0.98, 1), (0.62, 0, 1.08, 
 
 
 class PetWidget(QWidget):
-    """동물 그림이 숨쉬고, 깜빡이고, 가끔 콩 뛰고, 누르면 갸웃하는 위젯.
-    프레임 그림(<동물>_sniff_01.png …)이 있는 동물은 가끔 콩 뛰기 대신 '코 킁킁' 동작도 한다."""
+    """동물 그림이 숨쉬고, 깜빡이고, 가끔 콩 뛰고, 누르면 갸웃하는 위젯."""
     HOP_MS, TILT_MS, BLINK_MS = 750, 900, 130
-    # 코 킁킁: 프레임 그림 <동물>_sniff_01.png, _02.png … 를 차례로 1초에 12장(장당 83ms)으로 보여 준다.
-    # 앞뒤는 기본 그림. (포메라니안: 14장 — 고개 숙이기 → 킁킁하며 꼬리 흔들기 → 고개 들기)
-    SNIFF_FRAME_MS = 83
-    SNIFF_CHANCE = 0.3   # 콩 뛸 차례가 왔을 때 대신 킁킁할 확률
     clicked = pyqtSignal()
 
     def __init__(self, height: int = 220, hop: bool = True, parent=None):
@@ -337,9 +332,7 @@ class PetWidget(QWidget):
         self._open = self._closed = QPixmap()
         self._clock = QElapsedTimer()
         self._clock.start()
-        self._hop_at = self._tilt_at = self._sniff_at = -10 ** 9
-        self._sniff = []          # [(QPixmap, 끝나는 시각 ms), …] — 프레임 그림이 없으면 빈 목록
-        self._sniff_ms = 0
+        self._hop_at = self._tilt_at = -10 ** 9
         self._blink_until = 0
         self._next_blink = 2500
         self._next_hop = 6500
@@ -353,21 +346,6 @@ class PetWidget(QWidget):
             return pm if pm.isNull() else pm.scaledToHeight(min(pm.height(), self._h), Qt.SmoothTransformation)
         self._open = scaled(animal_pixmap(key, "body"))
         self._closed = scaled(animal_pixmap(key, "body_closed"))
-        # 코 킁킁 프레임 (기본 그림과 같은 비율로 줄임 — 프레임 그림은 기본 그림과 높이·바닥선이 같다)
-        raw = animal_pixmap(key, "body")
-        k = self._open.height() / raw.height() if (not raw.isNull() and raw.height()) else 1.0
-        self._sniff, t = [], 0
-        for n in range(1, 100):
-            pm = animal_pixmap(key, f"sniff_{n:02d}")
-            if pm.isNull():
-                break
-            if abs(k - 1.0) >= 1e-3:
-                pm = pm.scaledToHeight(round(pm.height() * k), Qt.SmoothTransformation)
-            t += self.SNIFF_FRAME_MS
-            self._sniff.append((pm, t))
-        if len(self._sniff) < 4:          # 그림이 너무 적으면 동작으로 쓰지 않음
-            self._sniff, t = [], 0
-        self._sniff_ms = t
         w = self._open.width() if not self._open.isNull() else 0
         h = self._open.height() if not self._open.isNull() else 0
         self.setFixedSize(w + 40, h + 56 if self._hop_enabled else h + 24)  # 위로 뛰는 여유 + 그림자 자리
@@ -437,13 +415,10 @@ class PetWidget(QWidget):
             self._blink_until = now + self.BLINK_MS
             double = random.random() < 0.25
             self._next_blink = now + (self.BLINK_MS + 160 if double else random.randint(3000, 5200))
-        busy = now - self._tilt_at < self.TILT_MS or now - self._sniff_at < self._sniff_ms
+        busy = now - self._tilt_at < self.TILT_MS
         if self._hop_enabled and now >= self._next_hop:
             if not busy:
-                if self._sniff and random.random() < self.SNIFF_CHANCE:
-                    self._sniff_at = now          # 이번엔 콩 대신 코 킁킁
-                else:
-                    self._hop_at = now
+                self._hop_at = now
             self._next_hop = now + 6500
         self.update()
 
@@ -458,13 +433,7 @@ class PetWidget(QWidget):
         base_x, base_y = self.width() / 2, self.height() - 14   # 발 아래 가운데
         lift, sx, sy, shadow = 0.0, 1.0, 1.0, 1.0
         angle = 0.0
-        sniff_pm = None
-        if self._sniff and now - self._sniff_at < self._sniff_ms:
-            el = now - self._sniff_at
-            sniff_pm = next(pm for pm, end in self._sniff if el < end)
-        if sniff_pm is not None:
-            pass                                                     # 킁킁 중엔 숨쉬기·깜빡임 없이 프레임 그대로
-        elif now - self._hop_at < self.HOP_MS:
+        if now - self._hop_at < self.HOP_MS:
             lift, sx, sy, shadow = _keyframes((now - self._hop_at) / self.HOP_MS, HOP_FRAMES)
         elif now - self._tilt_at < self.TILT_MS:
             (angle,) = _keyframes((now - self._tilt_at) / self.TILT_MS, TILT_FRAMES)
@@ -480,11 +449,8 @@ class PetWidget(QWidget):
         p.translate(base_x, base_y - lift)
         p.rotate(angle)
         p.scale(sx, sy)
-        if sniff_pm is not None:
-            p.drawPixmap(QPointF(-sniff_pm.width() / 2, -sniff_pm.height()), sniff_pm)
-        else:
-            pm = self._closed if (now < self._blink_until and not self._closed.isNull()) else self._open
-            p.drawPixmap(QPointF(-pw / 2, -ph), pm)
+        pm = self._closed if (now < self._blink_until and not self._closed.isNull()) else self._open
+        p.drawPixmap(QPointF(-pw / 2, -ph), pm)
         p.end()
 
 
