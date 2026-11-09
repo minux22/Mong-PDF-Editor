@@ -58,7 +58,7 @@ from PyQt5.QtWidgets import (
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
-    QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QIcon, QFont, QPalette, QFontMetrics,
+    QPen, QLinearGradient, QRadialGradient, QBrush, QPainterPath, QPolygonF, QIcon, QFont, QPalette, QFontMetrics,
     QDesktopServices, QCursor, QFontInfo, QFontDatabase
 )
 from PyQt5.QtCore import (
@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.29"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.30"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -1022,6 +1022,43 @@ class PageScrollArea(QScrollArea):
             event.ignore()
             return
         super().keyPressEvent(event)
+
+
+def arrow_icon(direction: str, color, w: int, h: int, dpr: float = 1.0, chevron: bool = False, pad_left: int = 0) -> QIcon:
+    """기호 문자(▾ ‹ › 등) 대신 쓰는 작은 화살표 그림. direction: 'down' / 'left' / 'right'.
+    기본 글꼴(굴림)에 없는 기호를 쓰면 Windows가 대체 글꼴을 찾느라 설치된 글꼴 전체를 훑어
+    처음 표시할 때 0.6초 넘게 멈추므로, 화면에 보이는 기호는 그림으로 그린다.
+    chevron=True면 꺾쇠(선), 아니면 채운 삼각형."""
+    pm = QPixmap(int((w + pad_left) * dpr), int(h * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    p.translate(pad_left, 0)           # 글자와 띄울 왼쪽 여백
+    c = QColor(color)
+    if direction == "down":
+        pts = [QPointF(0.5, 1), QPointF(w - 0.5, 1), QPointF(w / 2, h - 1)]
+    elif direction == "left":
+        pts = [QPointF(w - 1.5, 1), QPointF(1.5, h / 2), QPointF(w - 1.5, h - 1)]
+    else:
+        pts = [QPointF(1.5, 1), QPointF(w - 1.5, h / 2), QPointF(1.5, h - 1)]
+    if chevron:
+        pen = QPen(c)
+        pen.setWidthF(1.8)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        path = QPainterPath(pts[0])
+        path.lineTo(pts[1])
+        path.lineTo(pts[2])
+        p.drawPath(path)
+    else:
+        p.setPen(Qt.NoPen)
+        p.setBrush(c)
+        p.drawPolygon(QPolygonF(pts))
+    p.end()
+    return QIcon(pm)
 
 
 class _RowPadDelegate(QStyledItemDelegate):
@@ -3673,7 +3710,9 @@ class PDFClickPrinter(QMainWindow):
 
         compact_btn_style = qss_compact_btn()
 
-        self.menu_btn = QPushButton("메뉴 ▾")
+        self.menu_btn = QPushButton("메뉴")       # ▾ 기호 대신 그린 삼각형 (글자 오른쪽)
+        self.menu_btn.setLayoutDirection(Qt.RightToLeft)
+        self.menu_btn.setIconSize(QSize(11, 5))
         self.menu_btn.setStyleSheet(compact_btn_style)
         self.menu_btn.clicked.connect(self._show_main_menu)
         top_bar.addWidget(self.menu_btn)
@@ -3845,7 +3884,9 @@ class PDFClickPrinter(QMainWindow):
 
         # 북마크 패널 on/off 화살표 — page_container 왼쪽 가장자리에 떠 있는 작은 버튼
         # (레이아웃에 넣지 않고 자유롭게 위치시켜서, 페이지 영역을 살짝 침범해도 무방하게 둔다)
-        self.bookmark_toggle_btn = QPushButton("‹", self.page_container)
+        self.bookmark_toggle_btn = QPushButton("", self.page_container)
+        self.bookmark_toggle_btn.setIconSize(QSize(6, 10))
+        self._toggle_dir = "left"
         self.bookmark_toggle_btn.setFixedSize(14, 44)
         self.bookmark_toggle_btn.setCursor(Qt.PointingHandCursor)
         self.bookmark_toggle_btn.clicked.connect(self.toggle_bookmark_panel)
@@ -4482,14 +4523,14 @@ class PDFClickPrinter(QMainWindow):
             total = sum(self.splitter.sizes())
             self.splitter.setSizes([0, total])
             self._fixed_page_width = total
-            self.bookmark_toggle_btn.setText("›")
+            self._set_toggle_arrow("right")
             self._kb_target = "doc"  # 사이드 바를 접으면 방향키는 다시 문서 영역 중심으로
         else:
             total = sum(self.splitter.sizes())
             bw = min(self._bookmark_saved_width, max(total - 100, 0))
             self.splitter.setSizes([bw, total - bw])
             self._fixed_page_width = total - bw
-            self.bookmark_toggle_btn.setText("‹")
+            self._set_toggle_arrow("left")
             self._maybe_build_thumbnails()  # 접혀 있다가 방금 펼쳐졌고, 페이지 탭이 보이는 상태라면 이제야 처음 그림
         self._position_bookmark_toggle()
         if self.doc:
@@ -4920,10 +4961,10 @@ class PDFClickPrinter(QMainWindow):
         self.empty_view.hide()
         self._refresh_friend_widget()
         if has_bookmarks:
-            self.bookmark_toggle_btn.setText("‹")
+            self._set_toggle_arrow("left")
             self.splitter.setSizes([self._bookmark_saved_width, self._fixed_page_width])
         else:
-            self.bookmark_toggle_btn.setText("›")
+            self._set_toggle_arrow("right")
             total = sum(self.splitter.sizes())
             self.splitter.setSizes([0, total])
             self._fixed_page_width = total
@@ -5356,6 +5397,20 @@ class PDFClickPrinter(QMainWindow):
         self.main_menu.fade_enabled = False   # 왼쪽 위 [메뉴] 버튼: 페이드 없이 바로
         self.main_menu.exec_(pos)
 
+    def _set_toggle_arrow(self, direction: str):
+        """사이드 바 접기/펴기 버튼의 화살표 방향 ('left' = 접기, 'right' = 펴기)."""
+        self._toggle_dir = direction
+        self._update_arrow_icons()
+
+    def _update_arrow_icons(self):
+        """메뉴 버튼 ▾, 사이드 바 버튼 ‹ › 를 그림으로 (테마 색 따라 다시 그림)."""
+        dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
+        if hasattr(self, "menu_btn"):
+            self.menu_btn.setIcon(arrow_icon("down", THEME["text"], 7, 5, dpr, pad_left=4))
+        if hasattr(self, "bookmark_toggle_btn"):
+            self.bookmark_toggle_btn.setIcon(
+                arrow_icon(getattr(self, "_toggle_dir", "left"), THEME["panel"], 6, 10, dpr, chevron=True))
+
     def _update_search_icon(self):
         """검색란 앞 돋보기 그림 (테마 글자색, 고해상도 화면 대응)."""
         dpr = self.devicePixelRatioF() if hasattr(self, "devicePixelRatioF") else 1.0
@@ -5380,6 +5435,7 @@ class PDFClickPrinter(QMainWindow):
         T = THEME
         if hasattr(self, "search_icon"):
             self._update_search_icon()
+        self._update_arrow_icons()
         for b in (self.menu_btn, self.prev_btn, self.next_btn):
             b.setStyleSheet(qss_compact_btn())
         for e in (self.page_input, self.search_input):
