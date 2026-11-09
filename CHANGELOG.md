@@ -4,6 +4,11 @@
 버전을 올릴 때는 `MongPDFEditor.py`의 `APP_VERSION`과 `mong_pdf_editor_installer.iss`의 `MyAppVersion`을 같이 바꾼다.
 (앱 안에서는 메뉴 ☰ → [프로그램 정보]에서 확인)
 
+## 1.34 (2026-11-09)
+
+- 시작 속도 개선: Wide 모드 안내 문구("ESC 키를 누르면…")를 QLabel+스타일시트 대신 직접 그리는 말풍선(HintBubble)으로 교체. Windows에서 이 문구의 크기 계산(QLabel.sizeHint)에만 매번 약 1초가 걸리던 것이 원인이었음 (모양은 동일)
+- (임시 측정) 안내 말풍선 만들기·그리기 시간 기록
+
 ## 1.33 (2026-11-09)
 
 - (임시 측정) 메인창 생성 중 매번 0.9초가 걸리는 크기 계산(adjustSize) 두 곳을 스타일 적용/크기 계산 단계로 나눠 기록

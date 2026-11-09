@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.33"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.34"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -1071,6 +1071,43 @@ class _RowPadDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         sz = super().sizeHint(option, index)
         return QSize(sz.width(), sz.height() + self._pad * 2)
+
+
+class HintBubble(QWidget):
+    """반투명 검은 둥근 상자에 굵은 흰 글씨 한 줄 (Wide 모드 진입 안내 등).
+    크기는 글자 폭으로 직접 계산하고 글자도 직접 그린다 — QLabel의 크기 계산(sizeHint)이
+    Windows 일부 PC에서 처음 한 번 1초 넘게 걸려 시작을 늦췄기 때문."""
+    PAD_X, PAD_Y, RADIUS = 18, 8, 14
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        f = QFont(self.font())
+        f.setBold(True)
+        self.setFont(f)
+        self._text = ""
+        self.setText(text)
+
+    def setText(self, text: str):
+        self._text = text
+        fm = QFontMetrics(self.font())
+        self.setFixedSize(fm.horizontalAdvance(text) + self.PAD_X * 2, fm.height() + self.PAD_Y * 2 + 3)
+        self.update()
+
+    def text(self):
+        return self._text
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 160))
+        p.drawRoundedRect(QRectF(self.rect()), self.RADIUS, self.RADIUS)
+        p.setPen(QColor("white"))
+        p.setFont(self.font())
+        fm = QFontMetrics(self.font())
+        p.drawText(self.PAD_X, (self.height() - fm.height()) // 2 + fm.ascent(), self._text)   # 단순 그리기(기준선 위치 지정)
+        p.end()
 
 
 class BookmarkTree(QTreeWidget):
@@ -3915,20 +3952,11 @@ class PDFClickPrinter(QMainWindow):
         self.drop_hint = DropHint(self.page_container)  # 파일을 끌어올 때 표시
 
         # Wide 모드 진입 시 잠깐 떴다가 사라지는 안내(창 컨트롤이 없어져 당황할 수 있어서)
-        self.wide_hint_label = QLabel("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container)
-        self.wide_hint_label.setAlignment(Qt.AlignCenter)
-        self.wide_hint_label.setStyleSheet("""
-            QLabel {
-                background-color: rgba(0, 0, 0, 160);
-                color: white;
-                padding: 8px 18px;
-                border-radius: 14px;
-                font-weight: bold;
-            }
-        """)
-        _probe("Wide 안내: 스타일 적용(polish)", self.wide_hint_label.ensurePolished)
-        _probe("Wide 안내: 크기 계산(sizeHint)", self.wide_hint_label.sizeHint)
-        _probe("Wide 안내: adjustSize", self.wide_hint_label.adjustSize)
+        # (QLabel + 스타일시트로 만들면 Windows에서 이 문구의 크기 계산 한 번에 1초 넘게 걸려
+        #  시작이 느려졌다 — 직접 그리는 말풍선으로 바꿈)
+        self.wide_hint_label = _probe("Wide 안내: 만들기(크기 계산 포함)",
+                                      lambda: HintBubble("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container))
+        _probe("Wide 안내: 그리기 시험(임시 측정)", self.wide_hint_label.grab)
         self.wide_hint_label.hide()
         self._wide_hint_timer = QTimer(self)
         self._wide_hint_timer.setSingleShot(True)
