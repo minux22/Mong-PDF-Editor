@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.34"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.35"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3956,7 +3956,6 @@ class PDFClickPrinter(QMainWindow):
         #  시작이 느려졌다 — 직접 그리는 말풍선으로 바꿈)
         self.wide_hint_label = _probe("Wide 안내: 만들기(크기 계산 포함)",
                                       lambda: HintBubble("ESC 키를 누르면 이전 화면으로 돌아갑니다", self.page_container))
-        _probe("Wide 안내: 그리기 시험(임시 측정)", self.wide_hint_label.grab)
         self.wide_hint_label.hide()
         self._wide_hint_timer = QTimer(self)
         self._wide_hint_timer.setSingleShot(True)
@@ -6989,7 +6988,7 @@ def _write_startup_timing(marks, prof=None):
     import tempfile
     from PyQt5.QtCore import QStandardPaths
     prev = 0.0
-    lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
+    lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform}, 글꼴 엔진: {globals().get('_ENGINE_NAME', '?')})"]
     for name, t in marks:
         if t is None:            # 하위 항목(시간 칸 없이 이름만)
             lines.append(f"{'':22s}{name}")
@@ -7033,6 +7032,36 @@ def _probe(name, fn):
     return r
 
 
+def _draw_probe(font):
+    """임시 측정: 화면용 그림판(QPixmap)에 글자를 실제로 그려 본다."""
+    pm = QPixmap(400, 40)
+    pm.fill(Qt.white)
+    p = QPainter(pm)
+    p.setFont(font)
+    p.drawText(4, 28, "ESC 키를 누르면 이전 화면으로 돌아갑니다 Mong 0123")
+    p.end()
+    return "ok"
+
+
+_FONT_TEST_MODES = [("기본(GDI)", ""), ("FreeType", "windows:fontengine=freetype"),
+                    ("DirectWrite", "windows:fontengine=directwrite")]
+
+
+def _pick_font_engine_for_test():
+    """임시 측정: Windows에서 실행할 때마다 글꼴 엔진을 돌아가며 바꿔 본다 (기본 → FreeType → DirectWrite → …).
+    QApplication을 만들기 전에 불러야 한다. 돌려주는 값: 이번 실행의 엔진 이름."""
+    if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM"):
+        return "기본"
+    st = QSettings("MongPDFEditor", "MongPDFEditor")
+    i = st.value("font_engine_test_idx", 0, type=int) % len(_FONT_TEST_MODES)
+    st.setValue("font_engine_test_idx", i + 1)
+    st.sync()
+    name, arg = _FONT_TEST_MODES[i]
+    if arg:
+        sys.argv = sys.argv[:1] + ["-platform", arg] + sys.argv[1:]
+    return name
+
+
 def _font_probe(marks, t0):
     """임시 측정: 시작 화면에 쓰이는 글자 종류별로 처음 크기를 잴 때 걸리는 시간을 기록한다.
     (화면 쪽 작업 줄에서 차례로 — 맨 앞 항목이 공통 준비 비용을 떠안는다)"""
@@ -7047,6 +7076,8 @@ def _font_probe(marks, t0):
         ("◀ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25c0")),
         ("▶ 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25b6")),
         ("● 기호", lambda: QFontMetrics(base).horizontalAdvance("\u25cf")),
+        ("첫 글자 그리기(일반)", lambda: _draw_probe(base)),
+        ("첫 글자 그리기(굵게)", lambda: _draw_probe(bold)),
     ]
     for name, fn in probes:
         t = time.time()
@@ -7060,6 +7091,8 @@ def _font_probe(marks, t0):
 
 def main():
     _install_crash_handler()
+    global _ENGINE_NAME
+    _ENGINE_NAME = _pick_font_engine_for_test()   # 임시 측정
     app = QApplication(sys.argv)
     _apply_fixed_palette(app)
 
@@ -7093,6 +7126,8 @@ def main():
     _PROBE_MARKS.clear()
     win.show()
     _mark("win.show() 끝")
+    app.processEvents()   # 임시 측정: 메인창 첫 화면 그리기까지
+    _mark("메인창 첫 화면 그리기 끝")
 
     # 스플래시 최소 표시 시간에는 사실 두 가지 목적이 섞여 있다:
     #  1) 리눅스 등 컴포지터가 실제로 한 프레임을 그릴 시간을 벌어주는 것(기술적 안전장치,
