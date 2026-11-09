@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.35"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.36"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6988,7 +6988,7 @@ def _write_startup_timing(marks, prof=None):
     import tempfile
     from PyQt5.QtCore import QStandardPaths
     prev = 0.0
-    lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform}, 글꼴 엔진: {globals().get('_ENGINE_NAME', '?')})"]
+    lines = [f"Mong PDF Editor {APP_VERSION} 시작 시간 ({sys.platform})"]
     for name, t in marks:
         if t is None:            # 하위 항목(시간 칸 없이 이름만)
             lines.append(f"{'':22s}{name}")
@@ -7043,23 +7043,41 @@ def _draw_probe(font):
     return "ok"
 
 
-_FONT_TEST_MODES = [("기본(GDI)", ""), ("FreeType", "windows:fontengine=freetype"),
-                    ("DirectWrite", "windows:fontengine=directwrite")]
+def _start_font_file_prefetch():
+    """Windows: 기본 글꼴 파일(굴림 gulim.ttc 등)을 별도 스레드에서 미리 한 번 읽어 둔다.
+    처음 글자를 그릴 때 1초 가까이 멈추는 원인이 '글꼴 파일을 처음 읽는 비용'(보안 프로그램 검사 등)이라면,
+    파이썬 파일 읽기는 실행권(GIL)을 놓고 하므로 스플래시를 멈추지 않고 그 비용을 미리 치를 수 있다.
+    돌려주는 dict: thread, secs, files[(이름, MB)], err"""
+    import threading
+    info = {"files": []}
 
+    def run():
+        t = time.time()
+        try:
+            fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+            for name in ("gulim.ttc",):
+                path = os.path.join(fonts_dir, name)
+                if not os.path.isfile(path):
+                    continue
+                n = 0
+                with open(path, "rb") as f:
+                    while True:
+                        chunk = f.read(1 << 20)
+                        if not chunk:
+                            break
+                        n += len(chunk)
+                info["files"].append((name, n / 1048576))
+        except Exception as e:
+            info["err"] = f"{type(e).__name__}: {e}"
+        info["secs"] = time.time() - t
 
-def _pick_font_engine_for_test():
-    """임시 측정: Windows에서 실행할 때마다 글꼴 엔진을 돌아가며 바꿔 본다 (기본 → FreeType → DirectWrite → …).
-    QApplication을 만들기 전에 불러야 한다. 돌려주는 값: 이번 실행의 엔진 이름."""
-    if sys.platform != "win32" or os.environ.get("QT_QPA_PLATFORM"):
-        return "기본"
-    st = QSettings("MongPDFEditor", "MongPDFEditor")
-    i = st.value("font_engine_test_idx", 0, type=int) % len(_FONT_TEST_MODES)
-    st.setValue("font_engine_test_idx", i + 1)
-    st.sync()
-    name, arg = _FONT_TEST_MODES[i]
-    if arg:
-        sys.argv = sys.argv[:1] + ["-platform", arg] + sys.argv[1:]
-    return name
+    th = threading.Thread(target=run, daemon=True)
+    info["thread"] = th
+    if sys.platform == "win32":
+        th.start()
+    else:
+        info["secs"] = 0.0
+    return info
 
 
 def _font_probe(marks, t0):
@@ -7091,8 +7109,6 @@ def _font_probe(marks, t0):
 
 def main():
     _install_crash_handler()
-    global _ENGINE_NAME
-    _ENGINE_NAME = _pick_font_engine_for_test()   # 임시 측정
     app = QApplication(sys.argv)
     _apply_fixed_palette(app)
 
@@ -7111,9 +7127,15 @@ def main():
     splash.show()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
     _mark("스플래시 표시")
+    _pref = _start_font_file_prefetch()   # 임시 측정 겸 시도: 글꼴 파일 미리 읽기
     splash.play_intro()  # 동물 로고가 통 튀어 올라 착지하고 한 번 깜빡 (약 1.4초)
     splash_shown_at = time.time()
     _mark("스플래시 애니메이션 끝")
+    if _pref["thread"].is_alive() or _pref["thread"].ident:
+        _pref["thread"].join(5.0)
+    _mark(f"글꼴 파일 미리 읽기 대기 끝 (읽기 자체 {_pref.get('secs', -1):.2f}초, "
+          f"{', '.join(f'{n} {mb:.1f}MB' for n, mb in _pref['files']) or '파일 없음'}"
+          f"{', 실패: ' + _pref['err'] if _pref.get('err') else ''})")
 
     _font_probe(_marks, _t0)   # 임시 측정: 글자 종류별 첫 처리 시간
     import cProfile   # 임시 측정: 메인창 생성 프로파일
