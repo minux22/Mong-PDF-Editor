@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.27"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.28"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -2281,7 +2281,7 @@ class PrintOptionsDialog(QDialog):
             parts.append("흑백" if info["color"] == 1 else "컬러")
         text = "  ·  ".join(parts) if parts else "프린터 설정 적용됨"
         if result["failed"]:
-            text += f"  (⚠ {', '.join(result['failed'])} 설정은 반영되지 않았을 수 있습니다)"
+            text += f"  (※ {', '.join(result['failed'])} 설정은 반영되지 않았을 수 있습니다)"
         self._settings_summary = text
         self._refresh_printer_settings_label()
 
