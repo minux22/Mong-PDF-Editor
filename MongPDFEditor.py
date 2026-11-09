@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.38"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.39"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6868,37 +6868,40 @@ class SplashCard(QWidget):
         self._pad_top, self._pad_bottom = (40, 22) if self._animated else (0, 0)
         self.setFixedSize(self._pixmap.width() + (24 if self._animated else 0),
                           self._pixmap.height() + self._pad_top + self._pad_bottom)
-        # 등장 애니메이션 진행도 (0 = 아직 안 보임, 1 = 끝난 상태).
-        # 동물 로고면 0에서 시작해야 함 — 1로 두면 show() 직후 첫 화면에 로고가 다 그려졌다가
-        # play_intro()가 0으로 되돌리면서 사라져, 한 번 깜빡이는 것처럼 보인다.
-        self._pop_t = 0.0 if self._animated else 1.0
+        # 1.39부터: 로고는 처음부터 다 보인 상태(정지)로 뜨고, 메인창이 준비되면
+        # play_outro()로 콩 뛰며 사라진다. (등장 애니메이션 중에는 메인창을 만들 수 없어서
+        # 시작이 1초 넘게 늦어졌기 때문 — 1.38까지의 '튀어 올라 착지' 등장은 뺐다)
+        self._pop_t = 1.0
+        self._hop_t = None      # 퇴장 콩 뛰기 진행도 (None = 정지)
+        self._fade = 1.0        # 퇴장 중 투명도
         self._center_on_screen()
 
-    def play_intro(self):
-        """아래에서 통 튀어 올라 착지. 끝날 때까지(약 1.1초) 기다렸다 돌아온다.
-        (1.38: 착지 뒤 눈 깜빡임은 뺐다 — 메인창이 그만큼 빨리 뜨도록)"""
-        if not self._animated:
-            return
-        POP_MS, HOLD_MS = 1100, 40
+    def play_outro(self, hop_ms: int = 750, fade_from_ms: int = 250):
+        """메인창이 준비된 뒤: 콩 한 번 뛰는 동안 서서히 사라진다. 끝날 때까지 기다렸다 돌아온다.
+        (동물 로고가 아니면 0.4초 페이드아웃만)"""
         clock = QElapsedTimer()
         clock.start()
         loop = QEventLoop()
         timer = QTimer()
         timer.setInterval(16)
+        total = hop_ms if self._animated else 400
+        start_fade = fade_from_ms if self._animated else 0
 
         def tick():
             ms = clock.elapsed()
-            self._pop_t = min(1.0, ms / POP_MS)
+            if self._animated:
+                self._hop_t = min(1.0, ms / hop_ms)
+            u = max(0.0, min(1.0, (ms - start_fade) / max(1, total - start_fade)))
+            self._fade = (1 - u) ** 3            # OutCubic으로 서서히 투명하게
+            if not self._animated:
+                self.setWindowOpacity(self._fade)
             self.update()
-            if ms >= POP_MS + HOLD_MS:
+            if ms >= total:
                 timer.stop()
                 loop.quit()
         timer.timeout.connect(tick)
-        self._pop_t = 0.0
         timer.start()
         loop.exec_()
-        self._pop_t = 1.0
-        self.update()
 
     def _center_on_screen(self):
         screen = QApplication.primaryScreen()
@@ -6919,10 +6922,15 @@ class SplashCard(QWidget):
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.Antialiasing)
         drop, sx, sy, op = _keyframes(self._pop_t, POP_FRAMES)
+        shadow = 1.0
+        if self._hop_t is not None:           # 퇴장: 콩 뛰기 (위로 올라가는 만큼 drop을 음수로)
+            lift, sx, sy, shadow = _keyframes(self._hop_t, HOP_FRAMES)
+            drop = -lift
+        op *= self._fade
         pw, ph = self._pixmap.width(), self._pixmap.height()
         base_x, base_y = self.width() / 2, self._pad_top + ph
         # 바닥 그림자 (튀어 오르는 동안은 작고 옅게)
-        sh = max(0.0, min(1.0, op)) * (0.4 + 0.6 * max(0.0, 1 - max(0.0, -drop) / 22.0))
+        sh = max(0.0, min(1.0, op)) * (0.4 + 0.6 * max(0.0, 1 - max(0.0, -drop) / 22.0)) * min(1.0, shadow)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor(0, 0, 0, int(40 * sh)))
         sw = pw * 0.5 * (0.6 + 0.4 * sh)
@@ -6979,53 +6987,30 @@ def main():
     app = QApplication(sys.argv)
     _apply_fixed_palette(app)
 
-    # 텍스트 없는 로고 카드를 먼저 즉시 띄워 체감 지연을 줄인다.
-    # (1.24~1.37 측정 결과, 이 Windows PC에서는 프로그램이 처음 글자를 그릴 때 글꼴·엔진과 무관하게
-    #  약 1초가 한 번 걸린다 — 피할 수 없는 비용이라 스플래시가 멈춰 있는 동안 치르게 한다.
-    #  그 과정에서 🔍·▾·‹ › 기호를 그림으로, Wide 안내·북마크 목록을 가벼운 방식으로 바꿨다.)
+    # 동물 로고 카드를 (정지 상태로) 먼저 즉시 띄우고, 그 뒤에서 메인창을 만든다.
+    # (1.24~1.37 측정: 이 Windows PC에서는 프로그램이 처음 글자를 그릴 때 글꼴·엔진과 무관하게
+    #  약 1초가 한 번 걸린다. 화면 쪽 작업 줄에서만 할 수 있는 일이라 애니메이션과 겹칠 수 없으므로,
+    #  로고가 가만히 있는 동안 치르고, 메인창이 다 그려진 뒤에 콩 뛰며 사라지게 한다.)
     # SplashCard 자체가 플랫폼에 따라 투명/불투명을 알아서 선택하므로 항상 띄워도 안전하다.
     splash = SplashCard()
     splash.show()
     app.processEvents()  # 스플래시가 실제로 화면에 그려지도록 강제
-    splash.play_intro()  # 동물 로고가 통 튀어 올라 착지 (약 1.1초)
     splash_shown_at = time.time()
 
     win = PDFClickPrinter()
     win.show()
-    # 메인창 첫 화면(첫 글자 그리기 포함)을 여기서 바로 그려 둔다 — 애니메이션이 끝나 스플래시가
-    # 멈춰 있는 동안 치르게 해서, 뒤이은 페이드아웃이 끊기지 않게 한다.
-    app.processEvents()
+    app.processEvents()  # 메인창 첫 화면(첫 글자 그리기 포함)을 로고가 정지해 있는 동안 그려 둔다
 
-    # 스플래시 최소 표시 시간에는 사실 두 가지 목적이 섞여 있다:
-    #  1) 리눅스 등 컴포지터가 실제로 한 프레임을 그릴 시간을 벌어주는 것(기술적 안전장치,
-    #     사실 0.2~0.3초면 충분함)
-    #  2) 로고를 잠깐 보여주는 것 자체(순전히 디자인/브랜딩 취향의 문제)
-    # 이 둘을 하나의 값으로 묶어두면 플랫폼마다 원하는 노출 시간이 달라졌을 때 불편하므로,
-    # 플랫폼별로 따로 값을 둔다. (지금은 둘 다 1.0초로 같지만, 필요해지면 바로 나눠서
-    # 조정할 수 있다.)
-    # (등장 애니메이션이 이미 로고를 충분히 보여줬으므로, 그 뒤로는 짧게만 더 둔다)
-    SPLASH_SECONDS_BY_PLATFORM = {
-        "win32": 0.3,
-    }
-    MIN_SPLASH_SECONDS = SPLASH_SECONDS_BY_PLATFORM.get(sys.platform, 0.3)  # 그 외 플랫폼(리눅스 등) 기본값
-    FADE_OUT_MS = 400
+    # 빠른 PC에서 로고가 너무 순식간에 사라지지 않도록 최소한은 보여 준다
+    # (리눅스 등 컴포지터가 실제로 한 프레임을 그릴 시간도 이걸로 확보)
+    MIN_SPLASH_SECONDS = 0.5
     remaining = MIN_SPLASH_SECONDS - (time.time() - splash_shown_at)
     if remaining > 0:
         wait_loop = QEventLoop()
         QTimer.singleShot(int(remaining * 1000), wait_loop.quit)
         wait_loop.exec_()
 
-    # 뚝 끊기듯 사라지지 않도록, 닫기 전에 서서히 투명해지는 페이드아웃을 넣는다.
-    fade = QPropertyAnimation(splash, b"windowOpacity")
-    fade.setDuration(FADE_OUT_MS)
-    fade.setStartValue(1.0)
-    fade.setEndValue(0.0)
-    fade.setEasingCurve(QEasingCurve.OutCubic)
-    fade_loop = QEventLoop()
-    fade.finished.connect(fade_loop.quit)
-    fade.start()
-    fade_loop.exec_()
-
+    splash.play_outro()  # 콩 뛰며 서서히 사라짐 (약 0.75초)
     splash.close()
     QTimer.singleShot(150, win.maybe_first_run_theme)  # 첫 실행이면 테마 설정창부터
 
