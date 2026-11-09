@@ -31,6 +31,7 @@ python -m PyInstaller --onedir --windowed --noupx --add-data "logo.png;." --add-
     <동물>_logo.png / _logo_closed.png : 스플래시 (글자 있는 그림 / 눈 감은 그림 — 1.38부터 눈 감은 그림은 쓰지 않음)
     <동물>_body.png / _body_closed.png : 창 아이콘·프로그램 정보·빈 화면 (글자 없는 그림 / 눈 감은 그림)
     <동물>_paw.png                     : 진행창 발자국
+    <동물>_sniff_01~10.png             : 코 킁킁 동작 프레임 (있는 동물만, 현재 포메라니안)
 
 
 ※ 참고
