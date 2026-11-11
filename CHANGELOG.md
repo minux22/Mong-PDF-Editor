@@ -4,6 +4,10 @@
 버전을 올릴 때는 `MongPDFEditor.py`의 `APP_VERSION`과 `mong_pdf_editor_installer.iss`의 `MyAppVersion`을 같이 바꾼다.
 (앱 안에서는 메뉴 ☰ → [프로그램 정보]에서 확인)
 
+## 1.44 (2026-11-12)
+
+- (임시 진단) 다른 PC(Windows 11, 배율 100%)에서 문서를 연 뒤 오른쪽 아래 프렌즈 위젯이 클릭을 받지 못하는(손가락 커서도 안 뜸) 문제 조사용: 마우스를 누를 때마다 클릭을 받은 위젯·그 자리의 위젯과 창·친구 위젯 위치·메인창 정보를 바탕화면 `MongPDFEditor_click_debug.txt`에 기록
+
 ## 1.43 (2026-11-09)
 
 - 1.40으로 되돌림: 1.41~1.42의 프렌즈 '코 킁킁' 동작과 프레임 그림(`pomeranian_sniff_*.png`) 제거
