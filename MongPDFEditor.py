@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.54"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.55"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -7270,6 +7270,14 @@ def _apply_fixed_palette(app: QApplication):
 
 def main():
     _install_crash_handler()
+    # 자식 위젯을 네이티브 창(HWND)으로 승격시키지 않는다.
+    # FadeMenu가 메뉴 창을 미리 만들려고 winId()를 부르는데(install_menu_fade), 그 순간 Qt가
+    # "형제도 같이 네이티브로 만들어 z순서를 맞춘다"는 기본 동작 때문에 메인창의 자식 위젯
+    # (오른쪽 아래 친구 위젯, 완료 말풍선, 중앙 위젯)까지 전부 별도 HWND가 되어버린다.
+    # 그러면 Windows가 창 단위로 마우스를 배분하게 되고, 부모 영역 밖으로 걸쳐 있으면서
+    # 형제와 겹치는 친구 위젯이 클릭을 못 받는 일이 생긴다(파일 연결로 실행할 때 특히).
+    # 이 속성은 위젯이 만들어지기 전에 켜야 한다.
+    QApplication.setAttribute(Qt.AA_DontCreateNativeWidgetSiblings, True)
     app = QApplication(sys.argv)
     _apply_fixed_palette(app)
 
