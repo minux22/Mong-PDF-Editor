@@ -4,6 +4,10 @@
 버전을 올릴 때는 `MongPDFEditor.py`의 `APP_VERSION`과 `mong_pdf_editor_installer.iss`의 `MyAppVersion`을 같이 바꾼다.
 (앱 안에서는 메뉴 ☰ → [프로그램 정보]에서 확인)
 
+## 1.51 (2026-11-12)
+
+- `requirements.txt`의 버전을 실제 확인값으로 교체 (HOME PC 기준: PyQt5 5.15.11 / PyQt5-Qt5 5.15.2 / PyQt5-sip 12.20.1 / PyMuPDF 2.1 / PyInstaller 6.22.3 / pywin32 312). PyQt5-sip 추가, Python 버전은 pip로 맞출 수 없다는 점과 PyMuPDF 2.1의 `needs_pass` 주의사항 명시
+
 ## 1.50 (2026-11-12)
 
 - 라이선스를 GPL-3.0에서 **AGPL-3.0**으로 변경. PDF 처리에 쓰는 PyMuPDF가 AGPL이라 이를 포함해 배포하는 이 프로그램도 같은 라이선스를 따라야 함. `LICENSE` 파일 추가, 프로그램 정보창·README 표기 수정
