@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.53"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.54"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -5725,30 +5725,72 @@ class PDFClickPrinter(QMainWindow):
              f"친구 위젯    : 보임={not fw.isHidden()} 크기={fw.width()}x{fw.height()}"
              f" 창안위치={fw.x()},{fw.y()} 화면위치={tl.x()},{tl.y()}",
              f"페이지 막대  : 보임={self.page_progress_bar.isVisible()} 폭={self.page_progress_bar.width()}",
-             ""]
+             f"시작 인자    : {sys.argv[1:] or '없음(프로그램 먼저 실행)'}"]
+
+        # (1) Qt가 마우스를 다른 데로 몰아주고 있는지 — 마우스 잡기/팝업/모달
+        grab = QWidget.mouseGrabber()
+        pop, mod = QApplication.activePopupWidget(), QApplication.activeModalWidget()
+        L.append(f"Qt 마우스    : 잡은위젯={type(grab).__name__ if grab else '없음'}"
+                 f" 활성팝업={type(pop).__name__ if pop else '없음'}"
+                 f" 활성모달={type(mod).__name__ if mod else '없음'}")
+        # (2) 친구 위젯 자체가 이벤트를 받을 수 있는 상태인지
+        L.append(f"친구 상태    : enabled={fw.isEnabled()}"
+                 f" 클릭통과={fw.testAttribute(Qt.WA_TransparentForMouseEvents)}"
+                 f" 마스크있음={not fw.mask().isEmpty()}"
+                 f" 네이티브={fw.testAttribute(Qt.WA_NativeWindow)}"
+                 f" 창전체클릭통과={self.testAttribute(Qt.WA_TransparentForMouseEvents)}")
+        # (3) Qt 자신은 그 자리의 주인을 누구로 보는가 (Win32 결과와 엇갈리면 네이티브 창 문제)
+        ctr_win = fw.mapTo(self, QPoint(fw.width() // 2, fw.height() // 2))
+        child = self.childAt(ctr_win)
+        L.append(f"Qt 판정      : childAt({ctr_win.x()},{ctr_win.y()})="
+                 f"{type(child).__name__ if child else '없음'}"
+                 f"{'' if child is fw else '  ← 친구가 아님'}")
+        # (4) 네이티브 HWND를 가진 자식 위젯 — 이게 친구와 겹치면 Qt의 z순서를 무시하고 클릭을 가로챈다
+        fr_in_win = QRect(fw.mapTo(self, QPoint(0, 0)), fw.size())
+        nat = []
+        for c in self.findChildren(QWidget):
+            qwin = c.windowHandle()
+            if not (c.testAttribute(Qt.WA_NativeWindow) or qwin is not None):
+                continue   # winId()는 부르지 않는다 — 부르는 순간 그 위젯이 네이티브가 되어버린다
+            wid = int(qwin.winId()) if qwin is not None else 0
+            cr = QRect(c.mapTo(self, QPoint(0, 0)), c.size())
+            nat.append(f"    {type(c).__name__} HWND={wid:#x} 영역={cr.x()},{cr.y()} {cr.width()}x{cr.height()}"
+                       f" 보임={c.isVisible()}{'  ★친구와 겹침★' if cr.intersects(fr_in_win) else ''}")
+        L.append(f"형제 끼어들기 방지={QApplication.testAttribute(Qt.AA_DontCreateNativeWidgetSiblings)}"
+                 f" / 네이티브 자식창 {len(nat)}개" + (":" if nat else " (없음 — 정상)"))
+        L.extend(nat[:10])
+        L.append("")
 
         pts = [("가운데", fw.width() // 2, fw.height() // 2),
                ("위",     fw.width() // 2, 36),
                ("아래",   fw.width() // 2, fw.height() - 30),
                ("왼아래", 26, fw.height() - 30),
                ("오른아래", fw.width() - 26, fw.height() - 30)]
-        foreign = 0
+        foreign = nat_hit = 0
         for name, lx, ly in pts:
             g = fw.mapToGlobal(QPoint(lx, ly))
             h = u32.WindowFromPoint(wintypes.POINT(g.x(), g.y()))
             if not h:
                 L.append(f"[{name}] ({g.x()},{g.y()}) → 그 자리에 창이 없음")
                 continue
+            hw = int(h or 0)
             root = int(u32.GetAncestor(h, 2) or 0)          # GA_ROOT
-            mine = root == my
-            if not mine:
+            if root != my:
                 foreign += 1
+                verdict = "★ 다른 프로그램의 창 ★"
+            elif hw != my:
+                nat_hit += 1
+                verdict = "★ 우리 프로그램의 네이티브 자식창 (Qt z순서 무시) ★"
+            else:
+                verdict = "메인창 본체 (정상)"
             qw = QApplication.widgetAt(g)
-            L.append(f"[{name}] ({g.x()},{g.y()}) → {'우리 창' if mine else '★ 다른 창 ★'}")
-            L.append(f"    exe={exe_of(h)} class={wtext(u32.GetClassNameW, h)!r}"
-                     f" 제목={wtext(u32.GetWindowTextW, root)!r}")
-            L.append(f"    rect={rect_of(root)[0]} 속성={styles_of(root)}"
-                     f" / Qt가 보는 위젯={type(qw).__name__ if qw else '없음'}")
+            L.append(f"[{name}] ({g.x()},{g.y()}) → {verdict}")
+            L.append(f"    맞은창 HWND={hw:#x} class={wtext(u32.GetClassNameW, h)!r}"
+                     f" rect={rect_of(h)[0]} exe={exe_of(h)}")
+            L.append(f"    최상위창 HWND={root:#x} 제목={wtext(u32.GetWindowTextW, root)!r}"
+                     f" rect={rect_of(root)[0]} 속성={styles_of(root)}")
+            L.append(f"    Qt가 보는 위젯={type(qw).__name__ if qw else '없음'}"
+                     f"{'' if qw is fw else '  ← 친구가 아님'}")
 
         fr = (tl.x(), tl.y(), tl.x() + fw.width(), tl.y() + fw.height())
         my_pid = wintypes.DWORD(0)
@@ -5797,9 +5839,11 @@ class PDFClickPrinter(QMainWindow):
             saved = f"(저장 실패: {e})"
 
         if foreign:
-            head = f"친구 자리 {len(pts)}곳 중 {foreign}곳이 다른 프로그램의 창입니다 — 범인이 잡혔습니다."
+            head = f"친구 자리 {len(pts)}곳 중 {foreign}곳이 다른 프로그램의 창입니다."
+        elif nat_hit:
+            head = f"친구 자리 {len(pts)}곳 중 {nat_hit}곳이 우리 프로그램의 네이티브 자식창입니다."
         else:
-            head = f"친구 자리 {len(pts)}곳 모두 우리 창입니다 — 지금은 가린 창이 없습니다."
+            head = f"친구 자리 {len(pts)}곳 모두 메인창 본체입니다 — 창 레벨에서 가린 것은 없습니다."
         box = QMessageBox(QMessageBox.Information, "친구 클릭 진단", f"{head}\n\n기록: {saved}", QMessageBox.Ok, self)
         box.setDetailedText(report)
         box.button(QMessageBox.Ok).setText("확인")
