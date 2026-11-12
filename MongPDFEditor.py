@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.47"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.48"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3684,6 +3684,12 @@ class PDFClickPrinter(QMainWindow):
         self._clipboard_mode = None  # "copy" 또는 "cut" — 상태 표시용
         self.current_file_path = None  # 현재 열려 있는 PDF의 실제 경로 (저장 시 사용)
         self._default_save_path = None  # 아직 저장 안 된 새 문서(예: 병합본)가 저장 창에서 제안할 기본 경로
+        # 암호로 보호된 PDF를 열었을 때, 저장할 때 그 보호를 그대로 유지하기 위한 정보
+        self._doc_was_encrypted = False   # 연 파일이 원래 암호로 보호돼 있었는지
+        self._doc_password = None         # 열 때 입력받은 암호 (실행취소 후 다시 걸 때 사용)
+        self._doc_permissions = None      # 원본의 권한 설정(인쇄 허용 등)
+        self._last_open_password = None   # _open_pdf_prompting_password가 방금 받은 암호를 전달하는 통로
+        self._last_open_encrypted = False  # 방금 연 파일이 암호로 보호돼 있었는지
         self._dirty = False  # 마지막 저장 이후 편집이 있었는지
         self._undo_stack = []  # 편집 전 문서 스냅샷(bytes)들의 스택
         self._redo_stack = []
@@ -4032,8 +4038,15 @@ class PDFClickPrinter(QMainWindow):
         # 뷰 영역 크기를 정확히 계산해서 처음부터 페이지 맞춤으로 표시된다.
         # 처음 실행하면 키보드 포커스는 문서 영역에 (방향키 = 쪽 넘기기, '문서 영역 중심')
         QTimer.singleShot(0, self.page_area.setFocus)
-        if len(sys.argv) > 1:
-            path = sys.argv[1]
+        # 바로 열지 않고 창이 실제로 화면에 나타난 뒤(showEvent)에 연다 — 암호 입력창이나
+        # 오류 안내창이 '창도 없는 상태'에서 스플래시 뒤에 가려 뜨는 일을 막는다.
+        self._pending_open_path = sys.argv[1] if len(sys.argv) > 1 else None
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # "연결 프로그램"으로 받은 PDF는 창이 보이고 레이아웃이 확정된 뒤에 연다 (한 번만)
+        if getattr(self, "_pending_open_path", None):
+            path, self._pending_open_path = self._pending_open_path, None
             QTimer.singleShot(0, lambda: self.load_pdf(path))
 
     # ---------- 북마크 패널 폭 조절 시 창 전체 폭을 같이 조절 ----------
@@ -4500,7 +4513,9 @@ class PDFClickPrinter(QMainWindow):
         # Single 창을 가운데 두고 좌우로 똑같이 넓힌다 (넘치면 위치만 옮겨 경계에 맞춤)
         new_rect = QRect(base.center().x() - new_width // 2, base.y(), new_width, base.height())
         self._restore_mode_geometry(new_rect)
-        self._mode_geometry["two"] = QRect(self.normalGeometry())
+        # 폭은 화면 맞춤으로 바뀌지 않으므로(위치만 옮김) 방금 정한 값을 그대로 기억한다.
+        # normalGeometry()는 창 관리자가 아직 반영하기 전일 수 있어 믿지 않는다.
+        self._mode_geometry["two"] = QRect(new_rect)
 
     def _resize_to_span_monitors(self):
         screens = QApplication.screens()
@@ -4880,6 +4895,8 @@ class PDFClickPrinter(QMainWindow):
         막힌다. 대신 파일 내용을 메모리로 한 번에 읽어들인 뒤 그 메모리로부터 열면,
         읽자마자 원본 파일은 완전히 놓여나서 문서가 열려 있는 동안에도 자유롭게
         다룰 수 있다 — Sumatra PDF 등 가벼운 뷰어들이 쓰는 방식과 같다."""
+        self._last_open_password = None
+        self._last_open_encrypted = False
         try:
             with open(path, "rb") as f:
                 data = f.read()
@@ -4899,6 +4916,10 @@ class PDFClickPrinter(QMainWindow):
         # 실제 내용(페이지 렌더링, 텍스트 등)에 접근하려면 먼저 암호 인증을 통과해야 한다.
         # is_encrypted는 인증에 성공하면 False로 바뀌므로, 인증 상태 확인에 이 값을 쓴다
         # (needs_pass는 "원래 암호가 걸려 있던 파일인지"를 나타낼 뿐, 인증 후에도 값이 안 바뀜).
+        # 주의: doc.needs_pass는 절대 읽지 말 것. PyMuPDF 2.1(MuPDF 1.28.6)에서 인증을 마친 뒤
+        # 이 값을 읽으면 인증 상태가 풀려버려서, 이후 모든 페이지의 글자가 빈 것으로 나온다.
+        # (재현 확인: 인증 → needs_pass 읽기 → get_text()가 전부 빈 문자열)
+        self._last_open_encrypted = bool(doc.is_encrypted)
         if doc.is_encrypted:
             first_try = True
             while doc.is_encrypted:
@@ -4916,6 +4937,7 @@ class PDFClickPrinter(QMainWindow):
                 first_try = False
                 # authenticate()는 실패 시 0, 성공 시 그 외의 값(권한 종류)을 반환한다.
                 if doc.authenticate(password):
+                    self._last_open_password = password
                     break
         return doc
 
@@ -4945,6 +4967,10 @@ class PDFClickPrinter(QMainWindow):
         self.current_file_path = file_path
         self._dirty = dirty
         self._default_save_path = None
+        # 원본이 암호로 보호돼 있었다면 그 사실과 암호를 기억해둔다 (저장할 때 그대로 다시 건다)
+        self._doc_was_encrypted = self._last_open_encrypted
+        self._doc_password = self._last_open_password
+        self._doc_permissions = new_doc.permissions if self._doc_was_encrypted else None
         self._undo_stack = []
         self._redo_stack = []
         self._page_clipboard = None
@@ -5116,6 +5142,12 @@ class PDFClickPrinter(QMainWindow):
 
     def cut_selected_pages(self):
         if not self.doc or not self.selected_pages:
+            return
+        if len(self.selected_pages) >= len(self.doc):
+            # 전부 잘라내면 0쪽짜리 문서가 되는데, 그 상태에서는 저장·실행취소·닫기가 모두
+            # 동작하지 않는다(PDF는 최소 한 쪽이 있어야 한다). 삭제와 같은 기준으로 막는다.
+            QMessageBox.warning(self, "잘라내기 불가",
+                                "문서의 모든 페이지를 잘라낼 수는 없습니다. 최소 한 쪽은 남아 있어야 합니다.")
             return
         self._snapshot_before_edit()
         indices = sorted(self.selected_pages)
@@ -5343,6 +5375,43 @@ class PDFClickPrinter(QMainWindow):
         prefix = "● " if self._dirty else ""
         self.setWindowTitle(f"{prefix}{name} — {APP_TITLE}")
 
+    def _doc_still_encrypted(self) -> bool:
+        """지금 메모리에 있는 문서가 아직 암호 정보를 지니고 있는지.
+        (doc.needs_pass는 읽는 순간 인증이 풀리는 버그가 있어 쓰지 않고 metadata로 확인한다)"""
+        try:
+            return bool(self.doc and self.doc.metadata.get("encryption"))
+        except Exception:
+            return False
+
+    def _encryption_save_args(self) -> dict:
+        """저장할 때 원본의 암호 보호를 그대로 유지하기 위한 인자.
+        보통은 PDF_ENCRYPT_KEEP 하나면 원본의 암호·권한이 그대로 보존된다(암호가 없던 파일은 그대로 평문).
+        다만 실행취소/재실행을 거치면 메모리상의 문서에서 암호 정보가 사라지므로,
+        그때는 열 때 입력받아 둔 암호로 다시 걸어준다."""
+        if not self._doc_was_encrypted or self._doc_still_encrypted():
+            return {"encryption": fitz.PDF_ENCRYPT_KEEP}
+        if self._doc_password:
+            return {"encryption": fitz.PDF_ENCRYPT_AES_256,
+                    "user_pw": self._doc_password, "owner_pw": self._doc_password,
+                    "permissions": self._doc_permissions if self._doc_permissions is not None else -1}
+        return {"encryption": fitz.PDF_ENCRYPT_KEEP}
+
+    def _warn_if_protection_lost(self) -> bool:
+        """암호가 걸려 있던 파일인데 다시 걸 방법이 없는 경우(암호 없이 열리는 소유자 암호 전용 파일 등)
+        저장하면 보호가 풀린다는 사실을 먼저 알린다. 계속해도 되면 True."""
+        if not self._doc_was_encrypted or self._doc_still_encrypted() or self._doc_password:
+            return True
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("암호 보호 해제")
+        box.setText("이 PDF는 암호로 보호된 파일이었습니다.\n"
+                    "지금 저장하면 보호가 풀린 상태로 저장됩니다. 계속할까요?")
+        go = box.addButton("계속 저장", QMessageBox.AcceptRole)
+        box.addButton("취소", QMessageBox.RejectRole)
+        box.setDefaultButton(go)
+        box.exec_()
+        return box.clickedButton() is go
+
     def save_pdf(self, path: str = None):
         if not self.doc:
             return
@@ -5350,12 +5419,14 @@ class PDFClickPrinter(QMainWindow):
         if not target:
             self.save_pdf_as()
             return
+        if not self._warn_if_protection_lost():
+            return
         tmp_path = target + ".mongtmp"
         try:
             # 원본과 같은 경로에 곧바로 저장하면 PyMuPDF가 "증분 저장이 아니면 안 된다"고
             # 막는 경우가 있어서, 임시 파일에 먼저 쓰고 나서 원래 경로로 바꿔치기한다.
             # (os.replace는 원자적이라, 쓰다가 실패해도 원본이 깨지지 않는다.)
-            self.doc.save(tmp_path, deflate=True)
+            self.doc.save(tmp_path, deflate=True, **self._encryption_save_args())
             os.replace(tmp_path, target)
             self.current_file_path = target
             self._dirty = False
