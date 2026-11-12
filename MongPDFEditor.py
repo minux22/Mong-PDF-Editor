@@ -63,7 +63,8 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtCore import (
     Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
-    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize, pyqtProperty
+    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize, pyqtProperty,
+    QStandardPaths
 )
 from PyQt5.QtPrintSupport import QPrinter, QPrinterInfo, QPrintDialog, QAbstractPrintDialog, QPrintEngine
 
@@ -71,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.48"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.49"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3004,11 +3005,17 @@ class HwpToPdfDialog(QDialog):
             ov.addWidget(cb)
         layout.addWidget(opt)
 
-        self.progress = QProgressBar()
-        self.progress.setTextVisible(True)
+        # 변환은 한글이 통째로 처리해서 파일 하나의 진행률은 알 수 없다. 그래서 '멈춘 것처럼'
+        # 보이지 않도록, 발자국이 계속 걸어가는 막대(아래 가는 선이 파일 개수 진행률)를 쓴다.
+        self.progress = PawProgressBar(saved_animal())
         layout.addWidget(self.progress)
         self.summary_label = QLabel("")
         layout.addWidget(self.summary_label)
+        self._elapsed = QElapsedTimer()
+        self._elapsed_timer = QTimer(self)      # 경과 시간을 1초마다 갱신
+        self._elapsed_timer.setInterval(1000)
+        self._elapsed_timer.timeout.connect(self._refresh_summary)
+        self._summary_base = ""
 
         brow = QHBoxLayout()
         self.open_dir_btn = QPushButton("출력 폴더 열기")
@@ -3173,7 +3180,8 @@ class HwpToPdfDialog(QDialog):
         self.progress.setRange(0, len(jobs))
         self.progress.setValue(0)
         self.open_dir_btn.hide()
-        self.summary_label.setText("한글을 실행하는 중...")
+        self._elapsed.start()
+        self._set_summary("한글을 실행하는 중...", with_elapsed=True)
         self._worker = HwpConvertWorker(jobs, visible=self.show_cb.isChecked(),
                                         overwrite=overwrite, parent=self)
         self._worker.file_started.connect(self._on_file_started)
@@ -3183,9 +3191,27 @@ class HwpToPdfDialog(QDialog):
         self._worker.start()
         self._refresh_state()
 
+    def _set_summary(self, text: str, with_elapsed: bool = False):
+        """안내 문구. with_elapsed면 뒤에 '· 2분 13초 경과'를 붙이고 1초마다 갱신한다."""
+        self._summary_base = text
+        if with_elapsed:
+            if not self._elapsed.isValid():
+                self._elapsed.start()
+            self._elapsed_timer.start()
+        else:
+            self._elapsed_timer.stop()
+        self._refresh_summary()
+
+    def _refresh_summary(self):
+        text = self._summary_base
+        if self._elapsed_timer.isActive() and self._elapsed.isValid():
+            sec = self._elapsed.elapsed() // 1000
+            text += f"   ·   {sec // 60}분 {sec % 60}초 경과" if sec >= 60 else f"   ·   {sec}초 경과"
+        self.summary_label.setText(text)
+
     def _on_file_started(self, i):
         self.list.item(i).setText(self._item_text(self._paths()[i], "run"))
-        self.summary_label.setText(f"변환 중... ({i + 1}/{len(self._jobs)})")
+        self._set_summary(f"변환 중... ({i + 1}/{len(self._jobs)})", with_elapsed=True)
 
     def _on_file_finished(self, i, status, msg):
         self._statuses[i] = (status, msg)
@@ -3198,7 +3224,7 @@ class HwpToPdfDialog(QDialog):
     def _cancel_running(self):
         if self._worker:
             self._worker.cancel()
-            self.summary_label.setText("취소하는 중... (진행 중인 파일이 끝나면 멈춥니다)")
+            self._set_summary("취소하는 중... (진행 중인 파일이 끝나면 멈춥니다)", with_elapsed=True)
             self.cancel_btn.setEnabled(False)
 
     def _on_worker_finished(self):
@@ -3220,7 +3246,7 @@ class HwpToPdfDialog(QDialog):
         if self._tmpdir:
             shutil.rmtree(self._tmpdir, ignore_errors=True)
             self._tmpdir = None
-        self.summary_label.setText(msg)
+        self._set_summary(msg)   # 끝났으므로 경과 시간 갱신도 멈춤
         self._refresh_state()
         if ok and not self._fatal:
             self.open_dir_btn.show()
@@ -6311,6 +6337,16 @@ class PDFClickPrinter(QMainWindow):
         printer.setDocName(doc_name)
 
         painter = QPainter(printer)
+        if not painter.isActive():
+            # 프린터를 열지 못한 경우(드라이버 문제·오프라인·권한 등). 이걸 확인하지 않으면
+            # 아무것도 인쇄되지 않았는데 "인쇄 완료"라고 안내하게 된다.
+            _pname = printer.printerName()
+            QMessageBox.warning(self, "인쇄",
+                                "프린터에 연결하지 못했습니다."
+                                + (f"\n{_pname}" if _pname else "")
+                                + "\n\n프린터가 켜져 있고 연결되어 있는지 확인해 주세요.")
+            self.status_label.setText("인쇄하지 못했습니다 (프린터 연결 실패)")
+            return
         page_rect = QRect(painter.viewport())  # 물리적 한 면의 전체 영역 (기준값으로 한 번만 저장)
         # Ctrl+P 대화상자에서 마지막으로 설정했던 "페이지 번호" 옵션이 있으면 그대로 이어서 적용
         pn = self._read_page_number_settings()
@@ -6330,6 +6366,10 @@ class PDFClickPrinter(QMainWindow):
             progress.setValue(i)
             QApplication.processEvents()
             if progress.wasCanceled():
+                try:
+                    printer.abort()   # 이미 넘긴 쪽까지 그대로 인쇄되지 않도록 작업 자체를 버린다
+                except Exception:
+                    pass
                 painter.end()
                 self.status_label.setText("인쇄가 취소되었습니다")
                 return
@@ -6616,6 +6656,16 @@ class PDFClickPrinter(QMainWindow):
             pass  # 프린터/드라이버가 양면 인쇄를 지원하지 않으면 무시됨
 
         painter = QPainter(printer)
+        if not painter.isActive():
+            # 프린터를 열지 못한 경우(드라이버 문제·오프라인·권한 등). 이걸 확인하지 않으면
+            # 아무것도 인쇄되지 않았는데 "인쇄 완료"라고 안내하게 된다.
+            _pname = printer_name
+            QMessageBox.warning(self, "인쇄",
+                                "프린터에 연결하지 못했습니다."
+                                + (f"\n{_pname}" if _pname else "")
+                                + "\n\n프린터가 켜져 있고 연결되어 있는지 확인해 주세요.")
+            self.status_label.setText("인쇄하지 못했습니다 (프린터 연결 실패)")
+            return
         page_rect = QRect(painter.viewport())  # 물리적 한 면의 전체 영역 (기준값으로 한 번만 저장)
         two_up = dialog.get_two_up()
 
@@ -6663,6 +6713,14 @@ class PDFClickPrinter(QMainWindow):
                     printer.newPage()
 
         progress.setValue(total_steps)
+        if cancelled:
+            # 취소해도 이미 프린터로 넘어간 쪽은 그대로 인쇄되던 문제 — 인쇄 작업 자체를 버린다.
+            # (abort()는 painter.end()보다 먼저 불러야 한다. 드라이버에 따라 스풀러에 이미
+            #  넘어간 일부는 그래도 나올 수 있다.)
+            try:
+                printer.abort()
+            except Exception:
+                pass
         painter.end()
         if cancelled:
             self.status_label.setText("인쇄가 취소되었습니다")
@@ -6999,21 +7057,45 @@ def _install_crash_handler():
     """PyInstaller로 묶은 창 모드 앱은 콘솔이 없어서, 처리되지 않은 예외가 나면
     아무 설명 없이 조용히 죽어버린다(사용자 입장에서는 "오류를 뿜고 멈추는" 것처럼 보임).
     여기서 대신 받아서 안내창을 띄우고, 가능하면 프로그램은 계속 쓸 수 있게 한다."""
+    seen = set()        # 이미 안내한 오류 (화면을 그릴 때마다 같은 오류가 반복돼 창이 쌓이는 것 방지)
+    showing = [False]   # 안내창을 띄우는 동안 또 오류가 나도 창이 겹치지 않게
+
+    def log_path():
+        d = QStandardPaths.writableLocation(QStandardPaths.AppDataLocation) or tempfile.gettempdir()
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, "error.log")
+
     def handle_exception(exc_type, exc_value, exc_tb):
         if issubclass(exc_type, KeyboardInterrupt):
             sys.__excepthook__(exc_type, exc_value, exc_tb)
             return
         tb_text = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         print(tb_text, file=sys.stderr)
+        path = ""
+        try:    # 기록 파일에는 반복 여부와 상관없이 매번 남긴다 (나중에 원인을 찾는 단서)
+            path = log_path()
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')}  v{APP_VERSION} =====\n{tb_text}")
+        except Exception:
+            path = ""
+        key = "".join(traceback.format_exception_only(exc_type, exc_value)) + \
+              "".join(f"{fs.filename}:{fs.lineno}" for fs in traceback.extract_tb(exc_tb)[-3:])
+        if key in seen or showing[0]:
+            return      # 같은 오류는 한 번만 안내 (기록 파일에는 계속 쌓인다)
+        seen.add(key)
+        showing[0] = True
         try:
             QApplication.restoreOverrideCursor()
             QMessageBox.critical(
                 None, "예상치 못한 오류가 발생했습니다",
                 f"{exc_value}\n\n"
-                "이 창을 닫아도 프로그램은 계속 실행됩니다. 같은 문제가 반복되면 방금 하던 작업을 알려주세요."
+                "이 창을 닫아도 프로그램은 계속 실행됩니다. 같은 오류는 다시 안내하지 않습니다."
+                + (f"\n\n자세한 내용이 아래 파일에 기록됩니다.\n{path}" if path else "")
             )
         except Exception:
-            pass  # 메시지창 자체가 실패해도 최소한 콘솔/로그에는 남도록 여기서 조용히 넘어감
+            pass  # 메시지창 자체가 실패해도 최소한 콘솔/기록 파일에는 남도록 조용히 넘어감
+        finally:
+            showing[0] = False
     sys.excepthook = handle_exception
 
 
