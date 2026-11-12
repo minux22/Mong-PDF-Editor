@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.46"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.47"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -4402,9 +4402,10 @@ class PDFClickPrinter(QMainWindow):
                     single_ref = self._mode_geometry.get("single") or QRect(self.normalGeometry())
                     remembered_two = self._mode_geometry.get("two")
                     if remembered_two is not None and remembered_two.width() >= self._default_two_width():
-                        rect = QRect(remembered_two)
-                        rect.moveTopLeft(single_ref.topLeft())
-                        rect.setHeight(single_ref.height())
+                        # 기억한 Two 폭 그대로, Single 창을 가운데 두고 좌우로 똑같이 넓힌다
+                        # (모니터를 벗어나면 _restore_mode_geometry가 위치만 옮겨 경계에 맞춤)
+                        rect = QRect(0, single_ref.y(), remembered_two.width(), single_ref.height())
+                        rect.moveLeft(single_ref.center().x() - remembered_two.width() // 2)
                         self._restore_mode_geometry(rect)
                     else:
                         self._apply_default_two_geometry()
@@ -4448,10 +4449,9 @@ class PDFClickPrinter(QMainWindow):
         self.setGeometry(self._fit_rect_to_screen(rect))
 
     def _fit_rect_to_screen(self, rect: QRect) -> QRect:
-        """창(안쪽 영역) 위치·크기가 모니터 작업 영역(작업 표시줄 제외)을 벗어나지 않게 맞춘다.
-        예: 모니터 오른쪽에 붙여 둔 창에서 Two를 누르면 오른쪽으로 넓어지며 제목 표시줄의
-        창 컨트롤(최소화·최대화·닫기)이 화면 밖으로 나가던 문제 → 왼쪽으로 당겨 오고,
-        그래도 넘치면 폭/높이를 줄인다. 제목 표시줄 높이만큼 위쪽 여유도 남긴다."""
+        """창 크기는 그대로 두고 '위치만' 옮겨서 모니터 작업 영역(작업 표시줄 제외) 안에 들어오게 한다.
+        오른쪽(아래)으로 넘치면 그쪽 끝을 모니터 경계에 맞추고, 왼쪽(위)으로 넘치면 그쪽 끝을 맞춘다.
+        창이 모니터보다 크면 왼쪽·위(제목 표시줄과 창 컨트롤 쪽)를 우선해서 맞춘다."""
         rect = QRect(rect)
         screen = (QApplication.screenAt(rect.center()) or QApplication.screenAt(rect.topLeft())
                   or self.screen() or QApplication.primaryScreen())
@@ -4461,10 +4461,6 @@ class PDFClickPrinter(QMainWindow):
         fg, g = self.frameGeometry(), self.geometry()
         title = g.top() - fg.top() if self.isVisible() and g.top() > fg.top() else 31   # 제목 표시줄 높이
         top_min = avail.top() + title
-        # 크기: 작업 영역보다 크면 줄임
-        rect.setWidth(min(rect.width(), avail.width()))
-        rect.setHeight(min(rect.height(), avail.bottom() + 1 - top_min))
-        # 위치: 오른쪽/아래로 넘치면 당기고, 왼쪽/위로 넘치면 밀어 넣음
         if rect.right() > avail.right():
             rect.moveRight(avail.right())
         if rect.left() < avail.left():
@@ -4499,20 +4495,12 @@ class PDFClickPrinter(QMainWindow):
         if screen is None:
             screen = QApplication.screenAt(base.topLeft())
         screen = screen or self.screen() or QApplication.primaryScreen()
-        new_x = base.x()
         if screen is not None:
-            avail = screen.availableGeometry()
-            new_width = min(new_width, avail.width())  # 모니터 폭 자체를 넘지 않도록 상한
-            right_edge = avail.x() + avail.width()
-            if new_x + new_width > right_edge:
-                new_x = max(avail.x(), right_edge - new_width)
-            if new_x + new_width > right_edge:
-                # 창 테두리 여백 등으로 여전히 넘치면, 폭 자체를 마지막으로 한 번 더 줄임
-                new_width = right_edge - new_x
-
-        new_rect = QRect(new_x, base.y(), new_width, base.height())
+            new_width = min(new_width, screen.availableGeometry().width())  # 초기값이 모니터 폭보다 크면 상한
+        # Single 창을 가운데 두고 좌우로 똑같이 넓힌다 (넘치면 위치만 옮겨 경계에 맞춤)
+        new_rect = QRect(base.center().x() - new_width // 2, base.y(), new_width, base.height())
         self._restore_mode_geometry(new_rect)
-        self._mode_geometry["two"] = QRect(new_rect)
+        self._mode_geometry["two"] = QRect(self.normalGeometry())
 
     def _resize_to_span_monitors(self):
         screens = QApplication.screens()
