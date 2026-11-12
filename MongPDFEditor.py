@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.49"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.50"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -317,8 +317,6 @@ HOP_FRAMES = [(0, 0, 1, 1, 1), (0.18, 0, 1.06, 0.90, 1), (0.45, 34, 0.97, 1.04, 
               (0.72, 0, 1.07, 0.92, 1.1), (0.86, 0, 0.99, 1.02, 1), (1, 0, 1, 1, 1)]
 TILT_FRAMES = [(0, 0), (0.25, -9), (0.55, 7), (0.80, -2), (1, 0)]           # (시각, 회전 각도)
 # 스플래시 등장: (시각, 아래로 이동 px, 가로 배율, 세로 배율, 불투명도)
-POP_FRAMES = [(0, 90, 0.6, 0.6, 0), (0.45, -22, 1.04, 0.98, 1), (0.62, 0, 1.08, 0.90, 1),
-              (0.76, -6, 0.98, 1.03, 1), (1, 0, 1, 1, 1)]
 
 
 class PetWidget(QWidget):
@@ -469,7 +467,7 @@ def install_menu_fade(menu, ms_in: int = 600):
     anim_in.setStartValue(0.0)
     anim_in.setEndValue(1.0)
     anim_in.setEasingCurve(QEasingCurve.OutCubic)
-    menu._fade_in_anim = anim_in
+    menu._fade_in_anim = anim_in   # 메뉴가 살아 있는 동안 애니메이션 객체가 사라지지 않도록 붙들어 둔다
 
     def on_show():
         anim_in.stop()
@@ -500,7 +498,6 @@ class FadeMenu(QMenu):
 
     def __init__(self, parent=None, ms_out: int = 100):
         super().__init__(parent)
-        self._ms_out = ms_out
         self.fade_enabled = True   # False면 페이드 없이 바로 뜨고 바로 사라짐 (열 때마다 정해서 연다)
         g = self._ghost = QLabel()
         g.setWindowFlags(Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
@@ -5822,7 +5819,7 @@ class PDFClickPrinter(QMainWindow):
         title = QLabel(f"<b style='font-size:15px'>{APP_TITLE}</b><br>버전 {APP_VERSION}")
         title.setAlignment(Qt.AlignCenter)
         lay.addWidget(title)
-        desc = QLabel("PDF 뷰어/페이지 편집기 (GPL-3.0) by Min")
+        desc = QLabel("PDF 뷰어/페이지 편집기 (AGPL-3.0) by Min")
         desc.setAlignment(Qt.AlignCenter)
         f = desc.font()                       # 기본 글자보다 한 단계 작게
         if f.pointSizeF() > 0:
@@ -6836,49 +6833,6 @@ def _autocrop_transparent(pix: QPixmap) -> QPixmap:
     return pix.copy(left, top, right - left + 1, bottom - top + 1)
 
 
-def _compose_logo_with_backdrop(
-    logo_pix: QPixmap,
-    padding: int = 10,
-    corner_radius: int = 16,
-) -> QPixmap:
-    """로고 이미지를 녹색 오로라 느낌의 그라디언트 카드 위에 올려서, 어떤 바탕화면 위에서도
-    잘 보이도록 만든다. 이미지 가장자리의 투명한 여백을 먼저 잘라낸 뒤, 실제 그림
-    경계에 맞춰 최소한의 패딩만 두고 카드를 씌운다."""
-    logo_pix = _autocrop_transparent(logo_pix)
-    card_w = logo_pix.width() + padding * 2
-    card_h = logo_pix.height() + padding * 2
-    shadow_margin = 30  # 카드 바깥 그림자가 번질 여유 공간(투명)
-    total_w = card_w + shadow_margin * 2
-    total_h = card_h + shadow_margin * 2
-
-    pix = QPixmap(total_w, total_h)
-    pix.fill(Qt.transparent)
-
-    painter = QPainter(pix)
-    painter.setRenderHint(QPainter.Antialiasing)
-
-    def card_path_fn(x, y, w, h):
-        return _rounded_rect_path(x, y, w, h, corner_radius)
-
-    # 카드 전체 그림자 (오른쪽·아래쪽으로만 — 다른 로고 요소들과 통일된 스타일)
-    _directional_shadow(painter, card_path_fn, shadow_margin, shadow_margin, card_w, card_h,
-                         layers=10, max_grow=20, base_alpha=45)
-
-    # 발랄하고 귀여운 느낌의 밝은 블루 그라디언트 배경 (흰 글씨 대비도 유지)
-    glow = QLinearGradient(shadow_margin, shadow_margin, shadow_margin, shadow_margin + card_h)
-    glow.setColorAt(0.0, QColor("#6EC6FF"))
-    glow.setColorAt(1.0, QColor("#3B82F6"))
-    painter.setPen(Qt.NoPen)
-    painter.setBrush(QBrush(glow))
-    painter.drawPath(card_path_fn(shadow_margin, shadow_margin, card_w, card_h))
-
-    # 로고를 카드 가운데에 얹기
-    painter.drawPixmap(shadow_margin + padding, shadow_margin + padding, logo_pix)
-
-    painter.end()
-    return pix
-
-
 def _build_vector_splash_pixmap() -> QPixmap:
     """
     겹쳐진 두 장의 문서를 담은, 화면 위에 떠 있는 듯한 카드 로고 (도형으로 직접 그림).
@@ -7014,10 +6968,9 @@ class SplashCard(QWidget):
         self._pad_top, self._pad_bottom = (40, 22) if self._animated else (0, 0)
         self.setFixedSize(self._pixmap.width() + (24 if self._animated else 0),
                           self._pixmap.height() + self._pad_top + self._pad_bottom)
-        # 1.40부터: 로고는 처음부터 다 보인 정지 상태로 뜨고, 메인창이 뜨는 순간 바로 사라진다.
+        # 1.40부터 로고는 처음부터 다 보인 정지 상태로 뜨고, 메인창이 뜨는 순간 바로 사라진다.
         # (등장/퇴장 애니메이션 중에는 메인창을 만들 수 없어 시작이 늦어지고, 퇴장 중에 메인창이
         #  보이면 빈 화면 가운데 친구와 로고가 겹쳐 두 마리가 보였기 때문)
-        self._pop_t = 1.0
         self._center_on_screen()
 
     def _center_on_screen(self):
@@ -7038,19 +6991,13 @@ class SplashCard(QWidget):
             return
         painter.setRenderHint(QPainter.SmoothPixmapTransform)
         painter.setRenderHint(QPainter.Antialiasing)
-        drop, sx, sy, op = _keyframes(self._pop_t, POP_FRAMES)
         pw, ph = self._pixmap.width(), self._pixmap.height()
         base_x, base_y = self.width() / 2, self._pad_top + ph
-        # 바닥 그림자 (튀어 오르는 동안은 작고 옅게)
-        sh = max(0.0, min(1.0, op)) * (0.4 + 0.6 * max(0.0, 1 - max(0.0, -drop) / 22.0))
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QColor(0, 0, 0, int(40 * sh)))
-        sw = pw * 0.5 * (0.6 + 0.4 * sh)
+        painter.setPen(Qt.NoPen)                      # 바닥 그림자
+        painter.setBrush(QColor(0, 0, 0, 40))
+        sw = pw * 0.5
         painter.drawEllipse(QRectF(base_x - sw / 2, base_y + 2, sw, 12))
-        painter.setOpacity(max(0.0, min(1.0, op)))
-        painter.translate(base_x, base_y + drop)
-        painter.scale(sx, sy)
-        painter.drawPixmap(QPointF(-pw / 2, -ph), self._pixmap)
+        painter.drawPixmap(QPointF(base_x - pw / 2, base_y - ph), self._pixmap)
 
 
 def _install_crash_handler():

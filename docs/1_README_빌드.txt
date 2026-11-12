@@ -12,6 +12,7 @@ exe 빌드
    ├─ app_icon.png
    ├─ icon.ico
    └─ animals\        ← 저장소의 assets\animals 폴더를 통째로 복사
+                        (assets\animals_hidden\ 은 지금 쓰지 않는 동물 5종. 복사하지 않음)
 
 3. 빌드 폴더에서 우클릭 → [터미널에서 열기]
 4. 아래 명령을 한 줄로 입력해 빌드
@@ -27,8 +28,8 @@ python -m PyInstaller --onedir --windowed --noupx --add-data "logo.png;." --add-
 - logo.png         : 예비 스플래시 그림 (동물 그림을 못 찾을 때만 사용)
 - app_icon.png     : 예비 창 아이콘 (동물 그림을 못 찾을 때만 사용)
 - icon.ico         : exe 파일 자체의 아이콘 (탐색기·바로가기에 표시)
-- animals\         : 메뉴 > 테마...의 Friends 동물 그림 (동물마다 5장, 모두 50장)
-    <동물>_logo.png / _logo_closed.png : 스플래시 (글자 있는 그림 / 눈 감은 그림 — 1.38부터 눈 감은 그림은 쓰지 않음)
+- animals\         : 메뉴 > 테마...의 Friends 동물 그림 (동물 5종 × 4장, 모두 20장)
+    <동물>_logo.png                    : 스플래시 (글자 있는 그림)
     <동물>_body.png / _body_closed.png : 창 아이콘·프로그램 정보·빈 화면 (글자 없는 그림 / 눈 감은 그림)
     <동물>_paw.png                     : 진행창 발자국
 
