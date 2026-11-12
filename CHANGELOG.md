@@ -4,6 +4,12 @@
 버전을 올릴 때는 `MongPDFEditor.py`의 `APP_VERSION`과 `mong_pdf_editor_installer.iss`의 `MyAppVersion`을 같이 바꾼다.
 (앱 안에서는 메뉴 ☰ → [프로그램 정보]에서 확인)
 
+## 1.56 (2026-11-13)
+
+- **임시 진단 기능 제거** — 1.53/1.54에서 넣었던 `Ctrl+Shift+F12` 친구 클릭 진단(Win32
+  `WindowFromPoint` 조회, 바탕화면 로그)을 삭제했다. 1.55로 Windows에서 증상이 해결된 것을
+  확인했으므로 역할을 다했다. 필요하면 1.54 커밋에서 되살릴 수 있다.
+
 ## 1.55 (2026-11-13)
 
 - **오른쪽 아래 친구 위젯이 클릭을 못 받는 문제 수정** — `QApplication` 생성 전에
