@@ -63,7 +63,7 @@ from PyQt5.QtGui import (
 )
 from PyQt5.QtCore import (
     Qt, QSettings, QTimer, QPoint, QPointF, QRectF, QRect, QEventLoop, QEvent,
-    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize, pyqtProperty, QStandardPaths
+    QPropertyAnimation, QEasingCurve, QUrl, QThread, pyqtSignal, QElapsedTimer, QSize, pyqtProperty
 )
 from PyQt5.QtPrintSupport import QPrinter, QPrinterInfo, QPrintDialog, QAbstractPrintDialog, QPrintEngine
 
@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.44"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.45"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -6124,49 +6124,7 @@ class PDFClickPrinter(QMainWindow):
         self._center_thumb(new)
         return True
 
-    def _click_debug(self, obj, event):
-        """임시 진단: 마우스를 누를 때마다 누가 클릭을 받았는지, 오른쪽 아래 친구는 어디 있는지
-        바탕화면 MongPDFEditor_click_debug.txt에 덧붙여 기록한다 (원인 확인 후 제거)."""
-        try:
-            gp = event.globalPos()
-
-            def chain(w):
-                names = []
-                while w is not None and len(names) < 6:
-                    names.append(type(w).__name__ + (f"({w.objectName()})" if w.objectName() else ""))
-                    w = w.parentWidget()
-                return " < ".join(names)
-            fw = self.friend_widget
-            fr = QRect(fw.mapToGlobal(QPoint(0, 0)), fw.size())
-            lines = [
-                f"--- {time.strftime('%H:%M:%S')}  클릭 위치(화면) {gp.x()},{gp.y()}",
-                f"  받은 위젯: {chain(obj)}",
-                f"  그 자리 위젯(widgetAt): {chain(QApplication.widgetAt(gp))}",
-                f"  그 자리 창(topLevelAt): {chain(QApplication.topLevelAt(gp))}",
-                f"  친구 위젯: 보임={fw.isVisible()} 화면영역={fr.x()},{fr.y()} {fr.width()}x{fr.height()} "
-                f"부모안 위치={fw.x()},{fw.y()} 친구영역 안 클릭={fr.contains(gp)}",
-                f"  메인창: 크기={self.width()}x{self.height()} 화면위치={self.geometry().x()},{self.geometry().y()} "
-                f"배율={self.devicePixelRatioF():.2f} 화면={self.screen().name() if self.screen() else '?'}",
-                f"  메인창 자식 쌓임 순서(위가 마지막): " + ", ".join(
-                    type(c).__name__ for c in self.children() if isinstance(c, QWidget) and c.isVisible()),
-                "  친구 자리에 걸친 다른 창: " + (", ".join(
-                    f"{type(t).__name__}{'(투명입력)' if t.windowFlags() & Qt.WindowTransparentForInput else ''}"
-                    f"@{t.geometry().x()},{t.geometry().y()} {t.width()}x{t.height()}"
-                    for t in QApplication.topLevelWidgets()
-                    if t.isVisible() and t is not self and t.geometry().intersects(fr)) or "없음"),
-            ]
-            path = os.path.join(QStandardPaths.writableLocation(QStandardPaths.DesktopLocation),
-                                "MongPDFEditor_click_debug.txt")
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(f"[Mong PDF Editor {APP_VERSION}]\n" + "\n".join(lines) + "\n")
-        except Exception:
-            pass
-
     def eventFilter(self, obj, event):
-        if event.type() == QEvent.MouseButtonPress and isinstance(obj, QWidget):   # 임시 진단
-            if getattr(self, "_dbg_last", None) != event.timestamp():   # 같은 클릭은 한 번만 기록
-                self._dbg_last = event.timestamp()
-                self._click_debug(obj, event)
         # 페이지 영역 크기가 바뀌면(문서를 닫으며 사이드 바가 접히는 등) 빈 화면 친구를 다시 가운데로
         if (event.type() == QEvent.Resize and obj is getattr(self, "page_container", None)
                 and self.doc is None):
