@@ -71,7 +71,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.45"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.46"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3726,7 +3726,8 @@ class PDFClickPrinter(QMainWindow):
 
         target_geom = self._mode_geometry.get(self.view_mode)
         if target_geom is not None:
-            self.setGeometry(target_geom)
+            # 모니터 구성이 바뀌었을 수도 있으니(모니터를 뗐다 등) 지금 화면 안으로 맞춰서 복원
+            self.setGeometry(self._fit_rect_to_screen(target_geom))
         else:
             # 모드별 기억값이 없으면(예전 버전에서 넘어온 경우 등) 예전 방식의 저장값으로 대체
             saved_geometry = self.settings.value("window_geometry")
@@ -4444,7 +4445,35 @@ class PDFClickPrinter(QMainWindow):
         if self.windowState() & Qt.WindowMaximized:
             self.setWindowState(self.windowState() & ~Qt.WindowMaximized)
         self.setMinimumSize(1, 1)
-        self.setGeometry(rect)
+        self.setGeometry(self._fit_rect_to_screen(rect))
+
+    def _fit_rect_to_screen(self, rect: QRect) -> QRect:
+        """창(안쪽 영역) 위치·크기가 모니터 작업 영역(작업 표시줄 제외)을 벗어나지 않게 맞춘다.
+        예: 모니터 오른쪽에 붙여 둔 창에서 Two를 누르면 오른쪽으로 넓어지며 제목 표시줄의
+        창 컨트롤(최소화·최대화·닫기)이 화면 밖으로 나가던 문제 → 왼쪽으로 당겨 오고,
+        그래도 넘치면 폭/높이를 줄인다. 제목 표시줄 높이만큼 위쪽 여유도 남긴다."""
+        rect = QRect(rect)
+        screen = (QApplication.screenAt(rect.center()) or QApplication.screenAt(rect.topLeft())
+                  or self.screen() or QApplication.primaryScreen())
+        if screen is None:
+            return rect
+        avail = screen.availableGeometry()
+        fg, g = self.frameGeometry(), self.geometry()
+        title = g.top() - fg.top() if self.isVisible() and g.top() > fg.top() else 31   # 제목 표시줄 높이
+        top_min = avail.top() + title
+        # 크기: 작업 영역보다 크면 줄임
+        rect.setWidth(min(rect.width(), avail.width()))
+        rect.setHeight(min(rect.height(), avail.bottom() + 1 - top_min))
+        # 위치: 오른쪽/아래로 넘치면 당기고, 왼쪽/위로 넘치면 밀어 넣음
+        if rect.right() > avail.right():
+            rect.moveRight(avail.right())
+        if rect.left() < avail.left():
+            rect.moveLeft(avail.left())
+        if rect.bottom() > avail.bottom():
+            rect.moveBottom(avail.bottom())
+        if rect.top() < top_min:
+            rect.moveTop(top_min)
+        return rect
 
     def _apply_default_two_geometry(self):
         """Two 모드를 이번 실행에서 처음 쓸 때: A4 문서 2쪽이 실제 크기(1pt=1px) 그대로
