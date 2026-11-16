@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.56"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.57"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3685,6 +3685,12 @@ class ThemeDialog(QDialog):
             """)
 
 
+# 화면 가운데에 떠서 한동안 머무는 '작업창'들. 이 창이 떠 있는 동안에는 빈 화면 가운데의 친구를
+# 숨기고 오른쪽 아래 위젯으로 대신한다 (창에 가려 안 보이는 데다, 말풍선도 창 모서리에 걸리므로).
+# 저장 확인 같은 짧은 알림창은 넣지 않는다 — 친구가 자주 깜빡 옮겨 다니게 된다.
+WORK_DIALOGS = (HwpToPdfDialog, MergeDialog, ImageExportDialog, PrintOptionsDialog)
+
+
 class PDFClickPrinter(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -5628,12 +5634,23 @@ class PDFClickPrinter(QMainWindow):
         self.settings.setValue("friend_widget", self.friend_widget_on)
         self._refresh_friend_widget()
 
+    def _work_dialog_open(self) -> bool:
+        """HWP 변환·PDF 통합 같은 작업창이 화면 가운데에 떠 있는가."""
+        return any(isinstance(w, WORK_DIALOGS) and w.isVisible()
+                   for w in QApplication.topLevelWidgets())
+
     def _refresh_friend_widget(self):
-        """위젯은 스위치가 켜져 있고 문서가 열려 있을 때만 보인다."""
+        """위젯은 스위치가 켜져 있고, 문서가 열려 있거나 작업창이 떠 있을 때 보인다.
+        (작업창이 뜨면 빈 화면 가운데 친구가 그 창에 가리므로 오른쪽 아래로 자리를 옮긴다)"""
         fw = getattr(self, "friend_widget", None)
         if fw is None:
             return
-        fw.setVisible(self.friend_widget_on and self.doc is not None and fw.has_image())
+        fw.setVisible(self.friend_widget_on and fw.has_image()
+                      and (self.doc is not None or self._work_dialog_open()))
+        # 친구가 사라지는데 말풍선만 남아 허공을 가리키지 않도록 같이 거둔다
+        ds = getattr(self, "done_stamp", None)
+        if ds is not None and ds.isVisible() and not fw.isVisible():
+            ds.hide()
         self._position_friend_widget()
 
     def _position_friend_widget(self):
@@ -5694,7 +5711,7 @@ class PDFClickPrinter(QMainWindow):
         if lbl is None:
             return
         self._refresh_friend_widget()
-        if self.doc is not None:
+        if self.doc is not None or self._work_dialog_open():
             lbl.hide()
             return
         if self.empty_pic.property("animal") != self.animal_key:
@@ -6236,6 +6253,10 @@ class PDFClickPrinter(QMainWindow):
         return True
 
     def eventFilter(self, obj, event):
+        # 작업창(HWP 변환·PDF 통합 등)이 뜨거나 닫히면 친구 자리를 다시 잡는다.
+        # 창이 완전히 뜬 뒤/닫힌 뒤에 판단해야 하므로 한 박자 뒤로 미룬다.
+        if event.type() in (QEvent.Show, QEvent.Hide, QEvent.Close) and isinstance(obj, WORK_DIALOGS):
+            QTimer.singleShot(0, self._update_empty_view)
         # 페이지 영역 크기가 바뀌면(문서를 닫으며 사이드 바가 접히는 등) 빈 화면 친구를 다시 가운데로
         if (event.type() == QEvent.Resize and obj is getattr(self, "page_container", None)
                 and self.doc is None):
