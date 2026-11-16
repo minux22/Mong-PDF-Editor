@@ -5,11 +5,15 @@
 #
 # 왜 버전을 고정하는가:
 #   PC마다 설치 시점이 달라 서로 다른 버전이 깔리면, 같은 소스로 빌드해도
-#   동작이 달라진다. (2026-11, 한 PC에서 빌드한 exe만 오른쪽 아래 친구 위젯이
-#   클릭을 받지 못했고, 다른 PC에서 새로 빌드하니 해결되었다.)
+#   동작이 달라질 수 있다. 특히 PyMuPDF는 메이저 버전이 다르면 동작이 달라진다.
+#
+#   [정정 2026-11-13] 한때 이 자리에 "한 PC에서 빌드한 exe만 친구 위젯이 클릭을
+#   받지 못했고 다른 PC에서 빌드하니 해결되었다"고 적어 두었으나 틀린 결론이었다.
+#   진짜 원인은 Qt의 네이티브 창 승격이었고 1.55에서 고쳤다(CHANGELOG 1.55 참고).
+#   버전 고정 자체는 여전히 할 가치가 있지만, 그 사건의 원인은 아니었다.
 #
 # 설치:  pip install -r requirements.txt
-# 확인:  pip show PyQt5 PyQt5-Qt5 PyQt5-sip PyMuPDF pyinstaller pywin32 | findstr /R "^Name: ^Version:"
+# 확인:  pip show PyQt5 PyQt5-Qt5 PyQt5-sip PyMuPDF pyinstaller pywin32 | findstr /B /C:"Name:" /C:"Version:"
 #
 # 주의: Python 자체의 버전은 pip로 맞출 수 없다. PyInstaller가 그 파이썬을 exe에 넣으므로
 #       두 PC의 python --version 도 3.14.10으로 같아야 한다.
