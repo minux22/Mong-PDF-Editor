@@ -8,7 +8,7 @@ PDF를 빠르게 열어 보고, 페이지 단위로 편집·인쇄하는 가벼�
 
 변경 내용은 [CHANGELOG.md](CHANGELOG.md), 빌드·설치 방법은 [docs](docs) 폴더를 참고하세요.
 
-라이선스: **GNU AGPL v3.0** ([LICENSE](LICENSE)) — PDF 처리에 쓰는 PyMuPDF가 AGPL이라 이 프로그램도 같은 라이선스를 따릅니다.
+라이선스: **GNU AGPL v3.0** ([LICENSE](LICENSE)) — PDF 처리에 쓰는 PyMuPDF가 AGPL이라 이 프로그램도 같은 라이선스를 따릅니다. 함께 배포되는 구성 요소 고지는 [NOTICE.md](NOTICE.md)를 참고하세요.
 
 ## 직접 빌드하려면 (Windows)
 
