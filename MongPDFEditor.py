@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.60"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.61"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -764,6 +764,10 @@ class PannableLabel(QLabel):
         # [(QRectF(픽셀 좌표), 단어 텍스트, page_idx, block_no, line_no), ...] — 읽는 순서 그대로.
         # 페이지를 다시 그릴 때마다(줌 배율이 바뀌거나 다른 페이지로 넘어갈 때마다) 통째로 교체된다.
         self._selectable_words = []
+        # 위 목록과 같은 순서로 [(page_idx, (x0, y0, x1, y1) PDF 좌표), ...].
+        # 가리기/지우기/바꾸기는 화면 픽셀이 아니라 PDF 좌표로 해야 하므로 같이 들고 있는다.
+        self._word_pdf = []
+        self.on_context_menu = None      # 우클릭 메뉴는 메인 창이 띄운다 (라벨은 위치만 알려줌)
         self._selecting = False
         self._sel_start_idx = None
         self._sel_end_idx = None
@@ -805,12 +809,34 @@ class PannableLabel(QLabel):
         return False
 
     # ---------- 텍스트 선택 ----------
-    def set_selectable_words(self, words):
+    def set_selectable_words(self, words, word_pdf=None):
         """words: [(QRectF(픽셀 좌표), 텍스트, page_idx, block_no, line_no), ...]. 빈 리스트면 이 페이지에서는
-        텍스트 선택 기능 자체를 끈다(Wide 모드 등 좌표 매핑이 명확하지 않은 경우)."""
+        텍스트 선택 기능 자체를 끈다(Wide 모드 등 좌표 매핑이 명확하지 않은 경우).
+        word_pdf: 같은 순서의 [(page_idx, (x0, y0, x1, y1) PDF 좌표), ...] — 가리기/지우기용."""
         self._selectable_words = words
+        self._word_pdf = word_pdf or []
         self.clear_text_selection()
         self.update_cursor()
+
+    def selected_pdf_rects(self):
+        """선택된 단어들의 PDF 좌표 영역 목록 [(page_idx, (x0, y0, x1, y1)), ...]."""
+        if not self.has_text_selection() or not self._word_pdf:
+            return []
+        lo, hi = sorted((self._sel_start_idx, self._sel_end_idx))
+        return [self._word_pdf[i] for i in range(lo, hi + 1) if i < len(self._word_pdf)]
+
+    def selected_text(self) -> str:
+        """선택된 글자를 한 줄 문자열로 (바꾸기 대화상자의 기본값으로 쓴다)."""
+        if not self.has_text_selection():
+            return ""
+        lo, hi = sorted((self._sel_start_idx, self._sel_end_idx))
+        return " ".join(w[1] for w in self._selectable_words[lo:hi + 1])
+
+    def contextMenuEvent(self, event):
+        if self.on_context_menu:
+            self.on_context_menu(event.globalPos())
+        else:
+            super().contextMenuEvent(event)
 
     def clear_text_selection(self):
         changed = self._sel_start_idx is not None or self._sel_end_idx is not None
@@ -3439,6 +3465,64 @@ class ImageExportDialog(QDialog):
         return int(self.dpi_combo.currentData())
 
 
+def sample_background_color(page, rect):
+    """가릴 자리 **바로 바깥 테두리**에서 배경색을 뽑는다 (가장 많이 나온 색).
+
+    '여백과 같은 색으로 덮기'를 하려면 그 자리의 종이색을 알아야 하는데, 흰 종이만 있는 게
+    아니라 색지·표 배경·음영도 있다. 영역 안쪽은 지울 글자라 쓸 수 없으니 둘레를 본다."""
+    try:
+        pad = 4
+        box = fitz.Rect(rect.x0 - pad, rect.y0 - pad, rect.x1 + pad, rect.y1 + pad) & page.rect
+        if box.is_empty:
+            return (1.0, 1.0, 1.0)
+        pix = page.get_pixmap(clip=box, colorspace=fitz.csRGB, alpha=False)
+        w, h, n = pix.width, pix.height, pix.n
+        if w < 3 or h < 3:
+            return (1.0, 1.0, 1.0)
+        data = pix.samples
+        counts = {}
+        for x in range(w):                      # 위·아래 테두리 한 줄씩
+            for y in (0, h - 1):
+                o = (y * w + x) * n
+                counts[data[o:o + 3]] = counts.get(data[o:o + 3], 0) + 1
+        for y in range(h):                      # 좌·우 테두리 한 줄씩
+            for x in (0, w - 1):
+                o = (y * w + x) * n
+                counts[data[o:o + 3]] = counts.get(data[o:o + 3], 0) + 1
+        best = max(counts.items(), key=lambda kv: kv[1])[0]
+        return (best[0] / 255.0, best[1] / 255.0, best[2] / 255.0)
+    except Exception:
+        return (1.0, 1.0, 1.0)
+
+
+def redact_areas(doc, items, fill="auto", text=None, fontname="helv", fontsize=None):
+    """영역의 내용을 **실제로 지운다** (덮어 가리는 게 아니다).
+
+    PDF의 redaction은 그 자리의 글자·그림을 문서에서 들어내기 때문에, 가린 뒤에 복사하거나
+    검색해도 나오지 않는다. 네모만 그려 덮으면 밑에 원문이 그대로 남아 긁어낼 수 있다.
+
+    items: [(page_idx, (x0, y0, x1, y1)), ...]
+    fill : "auto"(주변 배경색) / (r,g,b) 0~1 / None(채우지 않고 비움)
+    text : 지운 자리에 대신 써 넣을 글자 (없으면 비워 둠)
+
+    주의: 영역에 **조금이라도 걸친 글자는 통째로** 사라진다. 반 글자만 남길 수는 없다."""
+    by_page = {}
+    for page_idx, box in items:
+        if box:
+            by_page.setdefault(page_idx, []).append(fitz.Rect(*box))
+    for page_idx, rects in by_page.items():
+        page = doc[page_idx]
+        for r in rects:
+            color = sample_background_color(page, r) if fill == "auto" else fill
+            kw = {"fill": color}
+            if text:
+                kw.update(text=text, fontname=fontname,
+                          fontsize=fontsize or max(6.0, min(r.height * 0.8, 24.0)))
+            page.add_redact_annot(r, **kw)
+        page.apply_redactions()
+    return sum(len(v) for v in by_page.values())
+
+
 def stamp_page_numbers(doc, page_indexes, position: str, fmt: str,
                        fontname: str, size: float, margin: float, start: int):
     """문서에 쪽 번호를 **실제로 써 넣는다** (page_indexes는 0부터 세는 쪽 번호).
@@ -4266,6 +4350,7 @@ class PDFClickPrinter(QMainWindow):
         self.splitter.addWidget(self.side_panel)
 
         self.page_area = PageScrollArea(self.on_wheel_zoom, self.on_wheel_page, on_page_click=self.on_page_click)
+        self.page_area.label.on_context_menu = self._show_page_context_menu
 
         # 오른쪽: 페이지 뷰 + 문서 전체 진행 표시줄(항상 보임, 드래그하면 해당 쪽으로 이동)
         self.page_container = QWidget()
@@ -5226,6 +5311,85 @@ class PDFClickPrinter(QMainWindow):
             return
         self.settings.setValue("image_dir", os.path.dirname(paths[0]))
         self.open_images_as_new_document(paths)
+
+    # ---------- 가리기 / 지우기 / 글자 바꾸기 ----------
+    def _show_page_context_menu(self, global_pos):
+        """문서 화면에서 오른쪽 클릭했을 때의 메뉴. 글자를 드래그로 선택해 둔 상태에서만 쓸 수 있다."""
+        label = self.page_area.label
+        menu = QMenu(self)
+        if label.has_text_selection() and label.selected_pdf_rects():
+            menu.addAction("선택한 글자 복사\tCtrl+C", label.copy_selected_text)
+            menu.addSeparator()
+            menu.addAction("선택한 부분 가리기...", lambda: self.redact_selection("hide"))
+            menu.addAction("선택한 글자 지우기", lambda: self.redact_selection("erase"))
+            menu.addAction("선택한 글자 바꾸기...", lambda: self.redact_selection("replace"))
+        else:
+            guide = menu.addAction("글자를 드래그로 선택한 뒤 오른쪽 클릭하세요")
+            guide.setEnabled(False)
+        menu.exec_(global_pos)
+
+    def _ask_redact_fill(self):
+        """가릴 때 어떤 색으로 덮을지 묻는다. 반환: "auto" / (r,g,b) / None(취소)."""
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle("가리기")
+        box.setText("어떤 색으로 가릴까요?")
+        box.setInformativeText("선택한 부분의 내용은 문서에서 실제로 지워집니다.\n"
+                               "가린 뒤에는 복사하거나 검색해도 나오지 않습니다.")
+        auto = box.addButton("주변 배경색", QMessageBox.AcceptRole)
+        white = box.addButton("흰색", QMessageBox.AcceptRole)
+        black = box.addButton("검정", QMessageBox.AcceptRole)
+        box.addButton("취소", QMessageBox.RejectRole)
+        box.setDefaultButton(auto)
+        box.exec_()
+        clicked = box.clickedButton()
+        if clicked is auto:
+            return "auto"
+        if clicked is white:
+            return (1.0, 1.0, 1.0)
+        if clicked is black:
+            return (0.0, 0.0, 0.0)
+        return None
+
+    def redact_selection(self, mode: str):
+        """선택한 글자를 가리거나(hide) 지우거나(erase) 다른 글자로 바꾼다(replace)."""
+        if not self.doc:
+            return
+        label = self.page_area.label
+        items = [it for it in label.selected_pdf_rects() if it[1]]
+        if not items:
+            return
+
+        fill, new_text, fontname = None, None, "helv"
+        if mode == "hide":
+            fill = self._ask_redact_fill()
+            if fill is None:
+                return
+        elif mode == "replace":
+            current = label.selected_text()
+            new_text, ok = QInputDialog.getText(self, "글자 바꾸기",
+                                                "새 글자를 입력하세요:", text=current)
+            if not ok or not new_text.strip():
+                return
+            fill = "auto"
+            # 한글이 섞이면 PDF 기본 글꼴로는 못 쓴다 → PDF 표준 한국어 글꼴(돋움)로 쓴다.
+            # 글꼴 파일을 문서에 넣지 않고 이름만 적는 방식이라 용량도 늘지 않는다.
+            if any(ord(ch) > 0x2000 for ch in new_text):
+                fontname = "korea"
+
+        self._snapshot_before_edit()
+        try:
+            count = redact_areas(self.doc, items, fill=fill, text=new_text, fontname=fontname)
+        except Exception as e:
+            QMessageBox.warning(self, "처리 실패", f"선택한 부분을 처리하지 못했습니다.\n\n{e}")
+            return
+        self._word_cache.clear()          # 글자가 바뀌었으니 단어 좌표 캐시를 버린다
+        label.clear_text_selection()
+        self.mark_dirty()
+        self.refresh_after_edit()
+        done = {"hide": "가리기", "erase": "지우기", "replace": "글자 바꾸기"}[mode]
+        self.status_label.setText(f"{count}곳에 {done}를 적용했습니다 — 저장해야 파일에 남습니다")
+        self.show_done_stamp(f"{done} 완료")
 
     # ---------- 쪽 번호 넣기 ----------
     def open_page_number_dialog(self):
@@ -6635,7 +6799,18 @@ class PDFClickPrinter(QMainWindow):
                     x_off + r.x0 * s, y_off + r.y0 * s, (r.x1 - r.x0) * s, (r.y1 - r.y0) * s
                 )
 
-        self.page_area.label.set_selectable_words(text_words_px or [])
+        # 가리기/지우기/바꾸기는 화면 픽셀이 아니라 PDF 좌표로 해야 한다.
+        # text_words_px는 페이지마다 _get_page_words 순서를 그대로 따르므로, 페이지별로 차례대로
+        # 짝지으면 같은 순서의 PDF 좌표 목록이 만들어진다(_get_page_words는 캐시되어 비용이 없다).
+        text_words_pdf = []
+        if text_words_px:
+            cursor = {}
+            for _r, _t, page_idx, _b, _l in text_words_px:
+                words = self._get_page_words(page_idx)
+                i = cursor.get(page_idx, 0)
+                cursor[page_idx] = i + 1
+                text_words_pdf.append((page_idx, tuple(words[i][:4])) if i < len(words) else (page_idx, None))
+        self.page_area.label.set_selectable_words(text_words_px or [], text_words_pdf)
         self.page_area.label.set_link_regions(self._link_regions_px)
         self.page_area.label.set_search_highlight(search_highlight_px)
         self.page_area.set_image(img)
