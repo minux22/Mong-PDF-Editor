@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.57"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.58"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -1441,6 +1441,7 @@ class ThumbnailPanel(QWidget):
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls() if event.mimeData().hasUrls() else []
         if self.win.doc and any(u.toLocalFile().lower().endswith(".pdf") or is_hwp_path(u.toLocalFile())
+                                or is_image_path(u.toLocalFile())
                                 for u in urls):
             event.acceptProposedAction()
 
@@ -1462,12 +1463,13 @@ class ThumbnailPanel(QWidget):
             return
         urls = [u.toLocalFile() for u in event.mimeData().urls()]
         hwp_paths = sorted((p for p in urls if is_hwp_path(p)), key=lambda p: os.path.basename(p).lower())
+        img_paths = sorted((p for p in urls if is_image_path(p)), key=lambda p: os.path.basename(p).lower())
         path = None
         for p in urls:
             if p.lower().endswith(".pdf"):
                 path = p
                 break
-        if not path and not hwp_paths:
+        if not path and not hwp_paths and not img_paths:
             event.ignore()
             return
         local = self.grid_host.mapFromGlobal(self.mapToGlobal(event.pos()))
@@ -1475,6 +1477,8 @@ class ThumbnailPanel(QWidget):
         event.acceptProposedAction()
         if hwp_paths:  # 한글 파일: PDF로 변환한 뒤 같은 방식으로 끼워넣는다
             self.win.insert_hwp_files(hwp_paths, insert_at)
+        elif img_paths:  # 그림 파일: A4 한 장씩으로 만들어 끼워넣는다
+            self.win.insert_images(img_paths, insert_at)
         else:
             self.win.insert_external_pdf(path, insert_at)
 
@@ -2740,6 +2744,47 @@ class MergeDialog(QDialog):
 
 
 # ======================================================================
+#  그림 -> PDF 변환
+# ======================================================================
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".webp")
+A4_SHORT_PT, A4_LONG_PT = 595.0, 842.0   # A4(210×297mm)를 포인트(1/72인치) 단위로
+
+
+def is_image_path(path: str) -> bool:
+    return bool(path) and path.lower().endswith(IMAGE_EXTS)
+
+
+def images_to_pdf(paths):
+    """그림 파일들을 A4 한 장에 한 장씩 담은 새 PDF 문서로 만든다.
+
+    - 가로로 긴 그림은 가로 A4에 담는다(고개를 돌려 보지 않아도 되도록).
+    - 그림은 원래 비율을 그대로 두고 페이지 안에 가장 크게, 가운데에 놓는다.
+      (A4로 통일하는 이유: 그림마다 크기가 제각각이면 인쇄할 때도, 다른 PDF와
+      합칠 때도 쪽 크기가 들쭉날쭉해져서 다루기 어렵다)
+    - 열지 못한 파일은 건너뛰고 목록으로 돌려준다.
+
+    반환: (새 문서, 건너뛴 파일 목록)"""
+    out = fitz.open()
+    skipped = []
+    for p in paths:
+        try:
+            with fitz.open(p) as img:        # 그림 파일도 fitz.open으로 크기를 읽을 수 있다
+                rect = img[0].rect
+                landscape = rect.width > rect.height
+        except Exception:
+            skipped.append(p)
+            continue
+        w, h = (A4_LONG_PT, A4_SHORT_PT) if landscape else (A4_SHORT_PT, A4_LONG_PT)
+        page = out.new_page(width=w, height=h)
+        try:
+            page.insert_image(page.rect, filename=p, keep_proportion=True)
+        except Exception:
+            out.delete_page(-1)
+            skipped.append(p)
+    return out, skipped
+
+
+# ======================================================================
 #  HWP / HWPX -> PDF 변환 (한컴오피스 한글 COM 자동화, Windows 전용)
 # ======================================================================
 HWP_EXTS = (".hwp", ".hwpx")
@@ -3803,6 +3848,7 @@ class PDFClickPrinter(QMainWindow):
         self.hwp_action = self.main_menu.addAction("HWP-PDF 변환...\tCtrl+H", self.open_hwp_converter_dialog)
         self.merge_action = self.main_menu.addAction("PDF 병합...\tCtrl+M", self.merge_multiple_pdfs)
         self.export_image_action = self.main_menu.addAction("이미지로 내보내기...\tCtrl+E", self.open_image_export_dialog)
+        self.image_pdf_action = self.main_menu.addAction("이미지-PDF 변환...\tCtrl+I", self.open_image_to_pdf_dialog)
         self.main_menu.addSeparator()
         self.theme_action = self.main_menu.addAction("테마...", self.open_theme_dialog)
         self.about_action = self.main_menu.addAction("프로그램 정보", self.show_about)
@@ -4039,6 +4085,7 @@ class PDFClickPrinter(QMainWindow):
         QShortcut(QKeySequence("Ctrl+M"), self, activated=self.merge_multiple_pdfs)
         QShortcut(QKeySequence("Ctrl+H"), self, activated=self.open_hwp_converter_dialog)
         QShortcut(QKeySequence("Ctrl+E"), self, activated=self.open_image_export_dialog)
+        QShortcut(QKeySequence("Ctrl+I"), self, activated=self.open_image_to_pdf_dialog)
 
         # 페이지 편집: 선택된 페이지 복사/잘라내기, 선택된 페이지 뒤에 붙여넣기
         QShortcut(QKeySequence("Ctrl+C"), self, activated=self.handle_ctrl_c)
@@ -4768,6 +4815,7 @@ class PDFClickPrinter(QMainWindow):
     def dragEnterEvent(self, event):
         urls = event.mimeData().urls()
         if urls and any(u.toLocalFile().lower().endswith(".pdf") or is_hwp_path(u.toLocalFile())
+                        or is_image_path(u.toLocalFile())
                         for u in urls):
             event.acceptProposedAction()
             self.drop_hint.show_for(self.animal_key)
@@ -4793,12 +4841,118 @@ class PDFClickPrinter(QMainWindow):
                 # 여러 개는 순서·합치기 등을 정해야 하므로 변환 대화상자에 담아서 보여준다
                 self.open_hwp_converter_dialog(hwp_paths)
             return
+        # 그림 파일: A4 PDF로 묶어 새 문서로 연다 (페이지뷰에 놓으면 '끼워넣기'가 된다)
+        img_paths = [u.toLocalFile() for u in urls if is_image_path(u.toLocalFile())]
+        if img_paths:
+            self.open_images_as_new_document(img_paths)
+            return
         for url in urls:
             path = url.toLocalFile()
             if path.lower().endswith(".pdf"):
                 if self._confirm_discard_changes():
                     self.load_pdf(path)
                 break
+
+    # ---------- 그림 -> PDF ----------
+    def _images_to_pdf_with_progress(self, paths):
+        """그림 여러 장을 A4 PDF로 바꾼다. 장수가 많으면 진행창을 띄운다(취소 가능).
+        반환: (문서, 건너뛴 파일 목록). 취소했으면 (None, [])."""
+        paths = sorted(paths, key=lambda p: os.path.basename(p).lower())
+        if len(paths) <= 3:                       # 몇 장 안 되면 순식간이라 진행창이 오히려 거슬린다
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                return images_to_pdf(paths)
+            finally:
+                QApplication.restoreOverrideCursor()
+
+        progress = QProgressDialog("그림을 PDF로 바꾸는 중...", "취소", 0, len(paths), self)
+        progress.setWindowTitle("이미지-PDF 변환")
+        attach_paw_bar(progress, self.animal_key)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(700)
+        out, skipped = fitz.open(), []
+        for i, p in enumerate(paths):
+            progress.setLabelText(f"{i + 1} / {len(paths)}장 변환 중...")
+            progress.setValue(i)
+            QApplication.processEvents()
+            if progress.wasCanceled():
+                out.close()
+                return None, []
+            one, sk = images_to_pdf([p])
+            skipped += sk
+            if len(one):
+                out.insert_pdf(one)
+            one.close()
+        progress.setValue(len(paths))
+        return out, skipped
+
+    def _warn_skipped_images(self, skipped):
+        if not skipped:
+            return
+        names = "\n".join(os.path.basename(p) for p in skipped[:8])
+        more = f"\n… 외 {len(skipped) - 8}개" if len(skipped) > 8 else ""
+        QMessageBox.warning(self, "읽지 못한 그림",
+                            f"다음 파일은 그림으로 읽지 못해 건너뛰었습니다.\n\n{names}{more}")
+
+    def insert_images(self, paths, insert_at: int):
+        """페이지뷰(썸네일)에 그림을 놓았을 때: A4 PDF로 만들어 지금 문서의
+        insert_at 위치에 끼워넣는다(PDF를 놓았을 때와 동일하게 지금 문서는 유지)."""
+        if not self.doc:
+            return
+        made, skipped = self._images_to_pdf_with_progress(paths)
+        if made is None:
+            return
+        count = len(made)
+        try:
+            if count == 0:
+                self._warn_skipped_images(skipped)
+                return
+            self._snapshot_before_edit()
+            insert_at = max(0, min(insert_at, len(self.doc)))
+            self.doc.insert_pdf(made, start_at=insert_at)
+        except Exception as e:
+            QMessageBox.warning(self, "그림 삽입 실패", f"그림을 넣는 중 문제가 발생했습니다.\n\n{e}")
+            return
+        finally:
+            made.close()
+        self.selected_pages = set(range(insert_at, insert_at + count))
+        self.current_page = insert_at
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(f"그림 {count}장을 {insert_at + 1}쪽 자리에 넣었습니다")
+        self.show_done_stamp("그림 넣기 완료")
+        self._warn_skipped_images(skipped)
+
+    def open_images_as_new_document(self, paths):
+        """그림들을 A4 PDF로 묶어 새 문서로 연다(아직 저장 전 상태라 창 제목은 '제목 없음')."""
+        if not self._confirm_discard_changes():
+            return
+        made, skipped = self._images_to_pdf_with_progress(paths)
+        if made is None:
+            return
+        if len(made) == 0:
+            made.close()
+            self._warn_skipped_images(skipped)
+            return
+        self._last_open_encrypted = False     # 새로 만든 문서라 암호와는 무관
+        self._last_open_password = None
+        count = len(made)
+        self._adopt_new_document(made, None, dirty=True)
+        self.status_label.setText(f"그림 {count}장으로 새 PDF를 만들었습니다 — 저장해 주세요")
+        self.show_done_stamp("이미지 변환 완료")
+        self._warn_skipped_images(skipped)
+
+    def open_image_to_pdf_dialog(self):
+        """메뉴의 [이미지-PDF 변환]: 그림 파일을 골라 A4 PDF 새 문서로 연다."""
+        start = self.settings.value("image_dir", "") or (
+            os.path.dirname(self.current_file_path) if self.current_file_path else "")
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, "PDF로 만들 그림 선택", start,
+            "그림 파일 (" + " ".join("*" + e for e in IMAGE_EXTS) + ")")
+        if not paths:
+            return
+        self.settings.setValue("image_dir", os.path.dirname(paths[0]))
+        self.open_images_as_new_document(paths)
 
     # ---------- HWP / HWPX -> PDF ----------
     def open_hwp_converter_dialog(self, initial_paths=None):
