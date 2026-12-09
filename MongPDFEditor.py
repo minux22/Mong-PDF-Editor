@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.59"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.60"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3439,6 +3439,180 @@ class ImageExportDialog(QDialog):
         return int(self.dpi_combo.currentData())
 
 
+def stamp_page_numbers(doc, page_indexes, position: str, fmt: str,
+                       fontname: str, size: float, margin: float, start: int):
+    """문서에 쪽 번호를 **실제로 써 넣는다** (page_indexes는 0부터 세는 쪽 번호).
+
+    인쇄할 때 덧씌우는 번호(_draw_page_number_overlay)와 달리 파일에 남는다.
+    '1 / 전체'의 분모는 번호가 매겨지는 마지막 번호로 한다 — 2쪽부터 1번으로 시작하면
+    분모도 그 기준으로 세어야 "1 / 9"처럼 앞뒤가 맞는다.
+    회전된 쪽 주의: 자리는 page.rect(보이는 대로)로 잡되, insert_text는 회전 전 좌표계로
+    받으므로 derotation_matrix로 옮겨 주고 글자도 쪽 회전만큼 돌려야 한다. 이 변환을 빼면
+    90°/270° 회전된 쪽에서 번호가 엉뚱한 데 찍히거나 종이 밖으로 잘려 나간다."""
+    total = start + len(page_indexes) - 1
+    for i, pno in enumerate(page_indexes):
+        page = doc[pno]
+        text = _format_page_number(fmt, start + i, total)
+        width = fitz.get_text_length(text, fontname=fontname, fontsize=size)
+        r = page.rect
+        if position.endswith("_left"):
+            x = r.x0 + margin
+        elif position.endswith("_right"):
+            x = r.x1 - margin - width
+        else:
+            x = (r.x0 + r.x1 - width) / 2
+        y = (r.y0 + margin + size) if position.startswith("top") else (r.y1 - margin)
+        point = fitz.Point(x, y) * page.derotation_matrix
+        page.insert_text(point, text, fontname=fontname, fontsize=size,
+                         rotate=page.rotation, color=(0, 0, 0))
+
+
+class PageNumberStampDialog(QDialog):
+    """[쪽 번호 넣기] 설정 창.
+
+    인쇄 대화상자의 '페이지 번호'는 종이에만 덧씌우고 파일은 그대로 두는데,
+    이쪽은 문서에 실제로 써 넣어 저장하면 파일에 남는다."""
+
+    POSITIONS = [("하단 가운데", "bottom_center"), ("하단 오른쪽", "bottom_right"),
+                 ("하단 왼쪽", "bottom_left"), ("상단 가운데", "top_center"),
+                 ("상단 오른쪽", "top_right"), ("상단 왼쪽", "top_left")]
+    FORMATS = [("1", "number"), ("1 / 전체쪽수", "number_total"), ("- 1 -", "dash")]
+    # PDF 기본 글꼴(base-14)만 쓴다. 문서에 글꼴을 넣지 않으므로 용량이 늘지 않고,
+    # 글꼴을 함께 배포해도 되는지 따질 일도 없다. 서식이 숫자·기호뿐이라 이것으로 충분하다.
+    FONTS = [("고딕", "helv"), ("명조", "tiro"), ("고정폭", "cour")]
+
+    def __init__(self, parent, total_pages: int, has_selection: bool, settings):
+        super().__init__(parent)
+        self.setWindowTitle("쪽 번호 넣기")
+        self.total_pages = total_pages
+        layout = QVBoxLayout(self)
+
+        # ---- 범위 ----
+        range_group = QGroupBox("번호를 넣을 범위")
+        range_layout = QVBoxLayout(range_group)
+        self.range_all_radio = QRadioButton("모두")
+        self.range_current_radio = QRadioButton("현재 페이지")
+        self.range_selected_radio = QRadioButton("선택한 페이지")
+        self.range_custom_radio = QRadioButton("페이지 지정")
+        self.range_all_radio.setChecked(True)
+        self.range_selected_radio.setEnabled(has_selection)
+        range_layout.addWidget(self.range_all_radio)
+        range_layout.addWidget(self.range_current_radio)
+        range_layout.addWidget(self.range_selected_radio)
+        custom_row = QHBoxLayout()
+        custom_row.addWidget(self.range_custom_radio)
+        self.range_from_spin = QSpinBox()
+        self.range_from_spin.setRange(1, total_pages)
+        self.range_from_spin.setValue(1)
+        self.range_to_spin = QSpinBox()
+        self.range_to_spin.setRange(1, total_pages)
+        self.range_to_spin.setValue(total_pages)
+        custom_row.addWidget(self.range_from_spin)
+        custom_row.addWidget(QLabel("~"))
+        custom_row.addWidget(self.range_to_spin)
+        custom_row.addStretch()
+        range_layout.addLayout(custom_row)
+        layout.addWidget(range_group)
+
+        def sync_custom_spin_enabled():
+            on = self.range_custom_radio.isChecked()
+            self.range_from_spin.setEnabled(on)
+            self.range_to_spin.setEnabled(on)
+        for rb in (self.range_all_radio, self.range_current_radio,
+                   self.range_selected_radio, self.range_custom_radio):
+            rb.toggled.connect(sync_custom_spin_enabled)
+        sync_custom_spin_enabled()
+
+        # ---- 모양 ----
+        look_group = QGroupBox("모양")
+        look = QGridLayout(look_group)
+        look.setHorizontalSpacing(8)
+        look.setVerticalSpacing(6)
+
+        def combo(items, saved_key, default):
+            box = QComboBox()
+            for label, code in items:
+                box.addItem(label, code)
+            want = settings.value(saved_key, default) if settings else default
+            idx = next((i for i, (_, c) in enumerate(items) if c == want), 0)
+            box.setCurrentIndex(idx)
+            return box
+
+        self.position_combo = combo(self.POSITIONS, "stamp_position", "bottom_center")
+        self.format_combo = combo(self.FORMATS, "stamp_format", "number")
+        self.font_combo = combo(self.FONTS, "stamp_font", "helv")
+        self.size_spin = QSpinBox()
+        self.size_spin.setRange(6, 48)
+        self.size_spin.setSuffix(" pt")
+        self.size_spin.setValue(int(settings.value("stamp_size", 11, type=int)) if settings else 11)
+        self.margin_spin = QSpinBox()
+        self.margin_spin.setRange(0, 100)
+        self.margin_spin.setSuffix(" pt")
+        self.margin_spin.setValue(int(settings.value("stamp_margin", 24, type=int)) if settings else 24)
+        self.start_spin = QSpinBox()
+        self.start_spin.setRange(1, 99999)
+        self.start_spin.setValue(1)
+
+        for row, (label, widget) in enumerate((
+                ("위치", self.position_combo), ("서식", self.format_combo),
+                ("글꼴", self.font_combo), ("글자 크기", self.size_spin),
+                ("가장자리 여백", self.margin_spin), ("시작 번호", self.start_spin))):
+            look.addWidget(QLabel(label), row, 0)
+            look.addWidget(widget, row, 1)
+        look.setColumnStretch(2, 1)
+        layout.addWidget(look_group)
+
+        note = QLabel("표지를 빼고 2쪽부터 1번을 매기려면, 범위를 2쪽부터로 지정하고 시작 번호를 1로 두세요.\n"
+                      "이미 번호가 있는 문서에 넣으면 겹칩니다. 실행취소(Ctrl+Z)로 되돌릴 수 있습니다.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("확인")
+        buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def get_page_list(self, current_page_1indexed: int, selected_pages_1indexed):
+        if self.range_all_radio.isChecked():
+            return list(range(1, self.total_pages + 1))
+        if self.range_current_radio.isChecked():
+            return [current_page_1indexed]
+        if self.range_selected_radio.isChecked():
+            return sorted(selected_pages_1indexed)
+        lo = min(self.range_from_spin.value(), self.range_to_spin.value())
+        hi = max(self.range_from_spin.value(), self.range_to_spin.value())
+        return list(range(lo, hi + 1))
+
+    def position(self):
+        return self.position_combo.currentData()
+
+    def number_format(self):
+        return self.format_combo.currentData()
+
+    def fontname(self):
+        return self.font_combo.currentData()
+
+    def font_size(self):
+        return float(self.size_spin.value())
+
+    def margin(self):
+        return float(self.margin_spin.value())
+
+    def start_number(self):
+        return int(self.start_spin.value())
+
+    def remember(self, settings):
+        if not settings:
+            return
+        settings.setValue("stamp_position", self.position())
+        settings.setValue("stamp_format", self.number_format())
+        settings.setValue("stamp_font", self.fontname())
+        settings.setValue("stamp_size", self.size_spin.value())
+        settings.setValue("stamp_margin", self.margin_spin.value())
+
+
 def format_bytes(n: float) -> str:
     """바이트 수를 사람이 읽기 좋은 크기로."""
     if n < 1024:
@@ -3829,7 +4003,8 @@ class ThemeDialog(QDialog):
 # 화면 가운데에 떠서 한동안 머무는 '작업창'들. 이 창이 떠 있는 동안에는 빈 화면 가운데의 친구를
 # 숨기고 오른쪽 아래 위젯으로 대신한다 (창에 가려 안 보이는 데다, 말풍선도 창 모서리에 걸리므로).
 # 저장 확인 같은 짧은 알림창은 넣지 않는다 — 친구가 자주 깜빡 옮겨 다니게 된다.
-WORK_DIALOGS = (HwpToPdfDialog, MergeDialog, ImageExportDialog, PrintOptionsDialog, CompressDialog)
+WORK_DIALOGS = (HwpToPdfDialog, MergeDialog, ImageExportDialog, PrintOptionsDialog,
+                CompressDialog, PageNumberStampDialog)
 
 
 class PDFClickPrinter(QMainWindow):
@@ -3945,6 +4120,7 @@ class PDFClickPrinter(QMainWindow):
         self.merge_action = self.main_menu.addAction("PDF 병합...\tCtrl+M", self.merge_multiple_pdfs)
         self.export_image_action = self.main_menu.addAction("이미지로 내보내기...\tCtrl+E", self.open_image_export_dialog)
         self.image_pdf_action = self.main_menu.addAction("이미지-PDF 변환...\tCtrl+I", self.open_image_to_pdf_dialog)
+        self.page_number_action = self.main_menu.addAction("쪽 번호 넣기...", self.open_page_number_dialog)
         self.compress_action = self.main_menu.addAction("PDF 용량 줄이기...", self.open_compress_dialog)
         self.main_menu.addSeparator()
         self.theme_action = self.main_menu.addAction("테마...", self.open_theme_dialog)
@@ -5051,6 +5227,34 @@ class PDFClickPrinter(QMainWindow):
         self.settings.setValue("image_dir", os.path.dirname(paths[0]))
         self.open_images_as_new_document(paths)
 
+    # ---------- 쪽 번호 넣기 ----------
+    def open_page_number_dialog(self):
+        """메뉴의 [쪽 번호 넣기]: 인쇄할 때만 덧씌우던 번호를 문서에 실제로 써 넣는다.
+        (저장해야 파일에 남고, 실행취소로 되돌릴 수 있다)"""
+        if not self.doc:
+            return
+        selected_1indexed = {p + 1 for p in self.selected_pages}
+        dlg = PageNumberStampDialog(self, len(self.doc), bool(selected_1indexed), self.settings)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+        wanted = dlg.get_page_list(self.current_page + 1, selected_1indexed)
+        pages = [p - 1 for p in wanted if 1 <= p <= len(self.doc)]
+        if not pages:
+            QMessageBox.information(self, "쪽 번호 넣기", "번호를 넣을 쪽이 없습니다.")
+            return
+        dlg.remember(self.settings)
+        self._snapshot_before_edit()
+        try:
+            stamp_page_numbers(self.doc, pages, dlg.position(), dlg.number_format(),
+                               dlg.fontname(), dlg.font_size(), dlg.margin(), dlg.start_number())
+        except Exception as e:
+            QMessageBox.warning(self, "쪽 번호 넣기 실패", f"번호를 넣지 못했습니다.\n\n{e}")
+            return
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText(f"{len(pages)}쪽에 번호를 넣었습니다 — 저장해야 파일에 남습니다")
+        self.show_done_stamp("쪽 번호 넣기 완료")
+
     # ---------- PDF 용량 줄이기 ----------
     def _encryption_args_for_copy(self) -> dict:
         """'메모리 복사본을 새 파일로 저장'할 때 쓸 암호 인자.
@@ -6089,6 +6293,7 @@ class PDFClickPrinter(QMainWindow):
         self.print_action.setEnabled(has_doc)
         self.export_image_action.setEnabled(has_doc)
         self.compress_action.setEnabled(has_doc)
+        self.page_number_action.setEnabled(has_doc)
         self.close_doc_action.setEnabled(has_doc)
 
     # ---------- 렌더링 ----------
