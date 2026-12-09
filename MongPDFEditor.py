@@ -54,7 +54,7 @@ from PyQt5.QtWidgets import (
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
     QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton, QAbstractButton,
-    QFrame, QStyledItemDelegate
+    QFrame, QStyledItemDelegate, QColorDialog, QDoubleSpinBox, QSizePolicy
 )
 from PyQt5.QtGui import (
     QImage, QPixmap, QIntValidator, QKeySequence, QColor, QPainter, QPolygon,
@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.61"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.62"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3718,26 +3718,34 @@ class CompressDialog(QDialog):
 
     # (보이는 이름, 목표 DPI, JPEG 품질) — DPI가 0이면 그림을 건드리지 않는다
     IMAGE_PRESETS = [
-        ("원본 그대로 — 그림을 건드리지 않음", 0, 0),
-        ("가볍게 — 200 DPI / 품질 85 (인쇄해도 무난)", 200, 85),
-        ("보통 — 150 DPI / 품질 70 (화면 보기와 일반 인쇄)", 150, 70),
-        ("강하게 — 110 DPI / 품질 50 (화면으로만 볼 때)", 110, 50),
+        ("원본 유지", 0, 0),
+        ("200 DPI / 품질 85%", 200, 85),
+        ("150 DPI / 품질 70%", 150, 70),
+        ("110 DPI / 품질 50%", 110, 50),
     ]
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle("PDF 용량 줄이기")
+        self.setMinimumWidth(380)
         layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(12)
 
         # ---- 그림 품질 ----
         img_group = QGroupBox("그림 품질")
         img_layout = QVBoxLayout(img_group)
-        self.image_radios = []
+        img_layout.setContentsMargins(12, 10, 12, 12)
+        img_layout.setSpacing(6)
+        self.image_cards = []
+        self._image_group = QButtonGroup(self)
+        self._image_group.setExclusive(True)
         for i, (label, _dpi, _q) in enumerate(self.IMAGE_PRESETS):
-            rb = QRadioButton(label)
-            img_layout.addWidget(rb)
-            self.image_radios.append(rb)
-        self.image_radios[2].setChecked(True)          # 기본: 보통
+            card = ChoiceCard(label)
+            self._image_group.addButton(card, i)
+            img_layout.addWidget(card)
+            self.image_cards.append(card)
+        self.image_cards[2].setChecked(True)          # 기본: 150 DPI / 품질 70%
         hint = QLabel("설정보다 해상도가 높은 그림만 줄입니다. 원래 작은 그림은 그대로 둡니다.")
         hint.setWordWrap(True)
         img_layout.addWidget(hint)
@@ -3746,16 +3754,20 @@ class CompressDialog(QDialog):
         # ---- 군더더기 정리 ----
         tidy_group = QGroupBox("정리")
         tidy_layout = QVBoxLayout(tidy_group)
-        self.unused_check = QCheckBox("사용하지 않는 객체 삭제")
-        self.dedup_check = QCheckBox("같은 내용 합치기")
-        self.deflate_check = QCheckBox("내용 다시 압축")
-        self.fonts_check = QCheckBox("글꼴 줄이기 — 문서에 실제로 쓰인 글자만 남김")
-        self.clean_check = QCheckBox("문서 구조 정리 — 호환성이 좋아지지만 조금 느립니다")
-        for c, on in ((self.unused_check, True), (self.dedup_check, True),
-                      (self.deflate_check, True), (self.fonts_check, True),
-                      (self.clean_check, False)):
-            c.setChecked(on)
-            tidy_layout.addWidget(c)
+        tidy_layout.setContentsMargins(12, 10, 12, 10)
+        tidy_layout.setSpacing(2)
+        switches = []
+        for text, on, tip in (
+                ("사용하지 않는 객체 삭제", True, ""),
+                ("같은 내용 합치기", True, ""),
+                ("내용 다시 압축", True, ""),
+                ("글꼴 줄이기 — 쓰인 글자만 남김", True, "글자 위주 문서에서 가장 크게 줄어듭니다"),
+                ("문서 구조 정리", False, "일부 뷰어에서의 호환성이 좋아지지만 시간이 더 걸립니다")):
+            row, sw = switch_row(text, on, tip)
+            tidy_layout.addWidget(row)
+            switches.append(sw)
+        (self.unused_check, self.dedup_check, self.deflate_check,
+         self.fonts_check, self.clean_check) = switches
         layout.addWidget(tidy_group)
 
         note = QLabel("원본 파일과 지금 열려 있는 문서는 그대로 둡니다. 결과는 새 파일로 저장합니다.")
@@ -3771,8 +3783,8 @@ class CompressDialog(QDialog):
 
     def image_setting(self):
         """(목표 DPI, JPEG 품질). DPI가 0이면 그림은 그대로 둔다."""
-        for rb, (_label, dpi, q) in zip(self.image_radios, self.IMAGE_PRESETS):
-            if rb.isChecked():
+        for card, (_label, dpi, q) in zip(self.image_cards, self.IMAGE_PRESETS):
+            if card.isChecked():
                 return dpi, q
         return 0, 0
 
@@ -3946,6 +3958,71 @@ def _qcolor_rgba(css: str) -> QColor:
     return QColor(*nums[:4])
 
 
+class ChoiceCard(QAbstractButton):
+    """고르면 테마 색이 차는 둥근 카드형 선택 버튼 (네모 라디오 대신).
+    스타일시트 대신 직접 그린다 — 테마를 바꿔도 바로 따라오고, 모서리 둥글기도 마음대로다."""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setText(text)
+        self.setMinimumHeight(38)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def paintEvent(self, e):
+        T = THEME
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        on = self.isChecked()
+        hover = self.underMouse()
+        body = QRectF(1.0, 1.0, self.width() - 2, self.height() - 2)
+        p.setPen(QPen(QColor(T["sel"] if on else T["line"]), 2 if on else 1))
+        # selBg는 "rgba(...)" 문자열이라 QColor로 바로 못 만든다 (그대로 넣으면 검은색이 된다)
+        p.setBrush(_qcolor_rgba(T["selBg"]) if on else QColor(T["hover"] if hover else T["panel"]))
+        p.drawRoundedRect(body, 10, 10)
+        # 왼쪽 동그라미 표시 (고른 것만 가운데가 찬다)
+        cy = self.height() / 2
+        p.setPen(QPen(QColor(T["sel"] if on else T["line"]), 2))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(20, cy), 7, 7)
+        if on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(T["sel"]))
+            p.drawEllipse(QPointF(20, cy), 3.6, 3.6)
+        p.setPen(QColor(T["text"]))
+        f = p.font()
+        f.setBold(on)
+        p.setFont(f)
+        p.drawText(QRectF(38, 0, self.width() - 48, self.height()),
+                   Qt.AlignVCenter | Qt.AlignLeft, self.text())
+        p.end()
+
+    def enterEvent(self, e):
+        self.update()
+
+    def leaveEvent(self, e):
+        self.update()
+
+
+def switch_row(text: str, checked: bool, tip: str = ""):
+    """[설명 글 ....... 스위치] 한 줄. 반환: (줄 위젯, SwitchButton)."""
+    row = QWidget()
+    lay = QHBoxLayout(row)
+    lay.setContentsMargins(4, 2, 4, 2)
+    label = QLabel(text)
+    if tip:
+        label.setToolTip(tip)
+    lay.addWidget(label)
+    lay.addStretch()
+    sw = SwitchButton(checked)
+    lay.addWidget(sw)
+    # 글자를 눌러도 스위치가 토글되게 (손가락 끝이 스위치에 정확히 닿지 않아도 되도록)
+    label.setCursor(Qt.PointingHandCursor)
+    label.mousePressEvent = lambda e, s=sw: s.toggle()
+    return row, sw
+
+
 class SwitchButton(QAbstractButton):
     """켜고 끄는 둥근 스위치 (켜지면 테마 포인트 색, 동그라미가 오른쪽으로)."""
 
@@ -3962,7 +4039,7 @@ class SwitchButton(QAbstractButton):
         p.setRenderHint(QPainter.Antialiasing)
         on = self.isChecked()
         p.setPen(QPen(QColor(T["sel"] if on else T["line"]), 1))
-        p.setBrush(QColor(T["acc"] if on else T["bg2"]))
+        p.setBrush(QColor(T["sel"] if on else T["bg2"]))   # 켜짐은 포인트색으로 또렷하게
         p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1, self.height() - 1), 11, 11)
         d = self.height() - 6
         x = self.width() - d - 3 if on else 3
