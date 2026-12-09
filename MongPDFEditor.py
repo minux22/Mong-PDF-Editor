@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.63"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.64"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -768,6 +768,11 @@ class PannableLabel(QLabel):
         # 가리기/지우기/바꾸기는 화면 픽셀이 아니라 PDF 좌표로 해야 하므로 같이 들고 있는다.
         self._word_pdf = []
         self.on_context_menu = None      # 우클릭 메뉴는 메인 창이 띄운다 (라벨은 위치만 알려줌)
+        # ---- 영역 가리기 모드 ----
+        self._region_mode = False
+        self._region_map = None          # (page_idx, scale) — 화면 픽셀 -> PDF 좌표 환산 기준
+        self._region_rect = None         # 드래그 중인 네모 (화면 픽셀)
+        self.on_region_done = None       # 네모를 다 그리면 메인 창이 처리한다
         self._selecting = False
         self._sel_start_idx = None
         self._sel_end_idx = None
@@ -817,6 +822,28 @@ class PannableLabel(QLabel):
         self._word_pdf = word_pdf or []
         self.clear_text_selection()
         self.update_cursor()
+
+    # ---------- 영역 가리기 모드 ----------
+    def set_region_map(self, region_map):
+        """(page_idx, scale) — 화면 픽셀을 PDF 좌표로 되돌리는 기준. None이면 영역 모드 사용 불가."""
+        self._region_map = region_map
+
+    def set_region_mode(self, on: bool):
+        self._region_mode = bool(on) and self._region_map is not None
+        self._region_rect = None
+        self.setCursor(Qt.CrossCursor if self._region_mode else Qt.ArrowCursor)
+        self.update()
+
+    def region_pdf_rect(self):
+        """드래그로 그린 네모를 PDF 좌표로 (page_idx, (x0, y0, x1, y1)). 너무 작으면 None."""
+        if not self._region_rect or not self._region_map:
+            return None
+        page_idx, scale = self._region_map
+        r = self._region_rect.normalized()
+        if r.width() < 4 or r.height() < 4 or scale <= 0:
+            return None
+        return (page_idx, (r.left() / scale, r.top() / scale,
+                           r.right() / scale, r.bottom() / scale))
 
     def selected_pdf_rects(self):
         """선택된 단어들의 PDF 좌표 영역 목록 [(page_idx, (x0, y0, x1, y1)), ...]."""
@@ -916,9 +943,23 @@ class PannableLabel(QLabel):
             painter.setBrush(QColor(76, 141, 255, 90))  # 반투명 파란색 형광펜 느낌
             for rect, _text, _p, _b, _l in self._selectable_words[lo:hi + 1]:
                 painter.drawRect(rect)
+        if self._region_rect is not None:          # 드래그로 그리는 중인 점선 네모
+            r = self._region_rect.normalized()
+            painter.setBrush(QColor(76, 141, 255, 50))
+            painter.drawRect(r)
+            pen = QPen(QColor(THEME["sel"]), 1.4)
+            pen.setStyle(Qt.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.NoBrush)
+            painter.drawRect(r)
         painter.end()
 
     def mousePressEvent(self, event):
+        if self._region_mode and event.button() == Qt.LeftButton:
+            # 영역 가리기 모드에서는 텍스트 선택도 화면 이동도 하지 않는다 (네모만 그린다)
+            self._region_rect = QRectF(QPointF(event.pos()), QPointF(event.pos()))
+            self.update()
+            return
         if event.button() == Qt.LeftButton:
             self._press_pos = event.pos()
             self._moved = False
@@ -938,6 +979,11 @@ class PannableLabel(QLabel):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if self._region_mode:
+            if self._region_rect is not None:
+                self._region_rect.setBottomRight(QPointF(event.pos()))
+                self.update()
+            return
         if self._press_pos is not None and (event.pos() - self._press_pos).manhattanLength() > 4:
             self._moved = True
         if self._dragging:
@@ -977,6 +1023,13 @@ class PannableLabel(QLabel):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if self._region_mode and event.button() == Qt.LeftButton:
+            box = self.region_pdf_rect()
+            self._region_rect = None
+            self.update()
+            if box and self.on_region_done:
+                self.on_region_done(box)
+            return
         if self._dragging:
             self._dragging = False
             self.update_cursor()
@@ -1046,6 +1099,23 @@ class PageScrollArea(QScrollArea):
             event.ignore()
             return
         super().keyPressEvent(event)
+
+
+def dashed_box_icon(color, size: int = 16, dpr: float = 1.0) -> QIcon:
+    """영역 가리기 모드 버튼에 쓰는 점선 네모 아이콘.
+    기호 글자(□ 등)를 쓰면 Windows가 대체 글꼴을 찾느라 멈칫하므로 직접 그린다."""
+    pm = QPixmap(int(size * dpr), int(size * dpr))
+    pm.setDevicePixelRatio(dpr)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing)
+    pen = QPen(QColor(color), 1.6)
+    pen.setStyle(Qt.DashLine)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+    p.drawRect(QRectF(2.0, 3.0, size - 4.0, size - 7.0))
+    p.end()
+    return QIcon(pm)
 
 
 def arrow_icon(direction: str, color, w: int, h: int, dpr: float = 1.0, chevron: bool = False, pad_left: int = 0) -> QIcon:
@@ -4468,6 +4538,16 @@ class PDFClickPrinter(QMainWindow):
 
         self._sync_menu_actions_enabled()
 
+        self.region_btn = QPushButton()
+        self.region_btn.setCheckable(True)
+        self.region_btn.setIcon(dashed_box_icon(THEME["text"]))
+        self.region_btn.setIconSize(QSize(16, 16))
+        self.region_btn.setFixedWidth(34)
+        self.region_btn.setStyleSheet(compact_btn_style)
+        self.region_btn.setToolTip("영역 가리기 — 끌어서 네모를 그리면 그 부분을 가립니다 (단일 보기)")
+        self.region_btn.clicked.connect(lambda on: self.set_region_mode(on))
+        top_bar.addWidget(self.region_btn)
+
         self.prev_btn = QPushButton("◀ 이전")
         self.prev_btn.setStyleSheet(compact_btn_style)
         self.prev_btn.clicked.connect(self.prev_page)
@@ -4593,6 +4673,8 @@ class PDFClickPrinter(QMainWindow):
 
         self.page_area = PageScrollArea(self.on_wheel_zoom, self.on_wheel_page, on_page_click=self.on_page_click)
         self.page_area.label.on_context_menu = self._show_page_context_menu
+        self.page_area.label.on_region_done = self._on_region_drawn
+        self.region_mode = False
 
         # 오른쪽: 페이지 뷰 + 문서 전체 진행 표시줄(항상 보임, 드래그하면 해당 쪽으로 이동)
         self.page_container = QWidget()
@@ -5553,6 +5635,43 @@ class PDFClickPrinter(QMainWindow):
             return
         self.settings.setValue("image_dir", os.path.dirname(paths[0]))
         self.open_images_as_new_document(paths)
+
+    # ---------- 영역 가리기 모드 ----------
+    def set_region_mode(self, on: bool, quiet: bool = False):
+        """점선 네모로 영역을 그려 가리는 모드. 단일 보기(F1)에서만 쓸 수 있다 —
+        두 쪽·와이드는 화면 좌표를 PDF 좌표로 되돌리는 계산이 페이지마다 달라 안전하지 않다."""
+        label = self.page_area.label
+        if on and (not self.doc or label._region_map is None):
+            self.region_btn.setChecked(False)
+            if not quiet:
+                QMessageBox.information(self, "영역 가리기",
+                                        "영역 가리기는 단일 보기(F1)에서 쓸 수 있습니다.")
+            return
+        self.region_mode = bool(on)
+        label.set_region_mode(self.region_mode)
+        self.region_btn.setChecked(self.region_mode)
+        if self.region_mode:
+            self.status_label.setText("영역 가리기 — 가릴 곳을 끌어서 네모로 그리세요 (ESC로 취소)")
+        elif not quiet:
+            self.status_label.setText("영역 가리기를 껐습니다")
+
+    def _on_region_drawn(self, box):
+        """네모를 다 그렸을 때: 색을 고르고 그 영역의 내용을 지운다."""
+        fill = self._ask_redact_fill()
+        if fill is None:
+            return
+        self._snapshot_before_edit()
+        try:
+            redact_areas(self.doc, [box], fill=fill)
+        except Exception as e:
+            QMessageBox.warning(self, "가리기 실패", f"그 부분을 가리지 못했습니다.\n\n{e}")
+            return
+        self._word_cache.clear()
+        self.set_region_mode(False, quiet=True)
+        self.mark_dirty()
+        self.refresh_after_edit()
+        self.status_label.setText("영역을 가렸습니다 — 저장해야 파일에 남습니다")
+        self.show_done_stamp("가리기 완료")
 
     # ---------- 가리기 / 지우기 / 글자 바꾸기 ----------
     def _show_page_context_menu(self, global_pos):
@@ -6837,6 +6956,7 @@ class PDFClickPrinter(QMainWindow):
 
         self._page_regions = []
         text_words_px = None  # Single 모드 + 페이지 맞춤 상태에서만 채워짐 (그 외엔 텍스트 선택 비활성)
+        region_map = None     # (page_idx, scale) — 영역 가리기는 단일 보기에서만 (좌표가 1:1이라 안전)
         target_page = self.doc[self.current_page]
         page_w_pt, page_h_pt = target_page.rect.width, target_page.rect.height
         if page_w_pt <= 0 or page_h_pt <= 0:
@@ -6856,6 +6976,8 @@ class PDFClickPrinter(QMainWindow):
                  text, self.current_page, block_no, line_no)
                 for (x0, y0, x1, y1, text, block_no, line_no) in self._get_page_words(self.current_page)
             ]
+            # 영역 가리기용: 화면 픽셀 -> PDF 좌표로 되돌릴 기준 (단일 보기에서만 쓴다)
+            region_map = (self.current_page, final_scale)
         else:
             margin = 9
             avail_h = max(vh - margin * 2, 10)
@@ -6879,6 +7001,7 @@ class PDFClickPrinter(QMainWindow):
                      text, self.current_page, block_no, line_no)
                     for (x0, y0, x1, y1, text, block_no, line_no) in self._get_page_words(self.current_page)
                 ]
+                region_map = (self.current_page, fit_scale)
 
             elif self.view_mode == "two":
                 # 두 쪽 스프레드: 1쪽은 혼자 오른쪽에(왼쪽은 빈 칸), 이후 (2,3)(4,5)... 순으로
@@ -7058,6 +7181,9 @@ class PDFClickPrinter(QMainWindow):
                 cursor[page_idx] = i + 1
                 text_words_pdf.append((page_idx, tuple(words[i][:4])) if i < len(words) else (page_idx, None))
         self.page_area.label.set_selectable_words(text_words_px or [], text_words_pdf)
+        self.page_area.label.set_region_map(region_map)
+        if self.region_mode and region_map is None:   # 두 쪽·와이드로 바뀌면 영역 모드를 푼다
+            self.set_region_mode(False, quiet=True)
         self.page_area.label.set_link_regions(self._link_regions_px)
         self.page_area.label.set_search_highlight(search_highlight_px)
         self.page_area.set_image(img)
@@ -7285,6 +7411,8 @@ class PDFClickPrinter(QMainWindow):
                 self._navigate_to(len(self.doc) - 1)
         elif event.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.print_current_page()
+        elif event.key() == Qt.Key_Escape and self.region_mode:
+            self.set_region_mode(False)
         elif event.key() == Qt.Key_Escape and self.view_mode == "wide":
             self.set_view_mode(self._pre_wide_mode)
         else:
