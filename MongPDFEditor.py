@@ -50,7 +50,7 @@ from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QLabel, QVBoxLayout, QHBoxLayout,
     QWidget, QPushButton, QFileDialog, QSplitter, QTreeWidget, QTreeWidgetItem,
     QScrollArea, QLineEdit, QShortcut, QScrollBar, QButtonGroup,
-    QDialog, QRadioButton, QSpinBox, QCheckBox, QComboBox, QDialogButtonBox,
+    QDialog, QSpinBox, QComboBox, QDialogButtonBox,
     QGroupBox, QMessageBox, QStackedWidget, QGridLayout, QMenu, QFontComboBox, QLayout,
     QInputDialog, QProgressDialog, QListWidget, QListWidgetItem, QAbstractItemView,
     QProgressBar, QAbstractSpinBox, QTextEdit, QPlainTextEdit, QToolButton, QAbstractButton,
@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.64"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.65"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -206,6 +206,33 @@ def qss_app() -> str:
         QMenu::item:disabled {{ color: {T['disabled_text']}; background: transparent; }}
         QMenu::separator {{ height: 1px; background: {T['line']}; margin: 5px 8px; }}
         QDialog, QMessageBox, QProgressDialog {{ background-color: {T['bg']}; }}
+        /* 팝업창 공통 서식 — 모서리를 둥글린 묶음칸 + 또렷한 제목.
+           여기만 고치면 모든 대화상자가 같이 따라온다. */
+        QDialog QGroupBox {{
+            border: 1px solid {T['line']}; border-radius: 10px;
+            background-color: {T['panel2']};
+            margin-top: 9px; padding: 12px 4px 4px 4px;
+            font-weight: bold;
+        }}
+        QDialog QGroupBox::title {{
+            subcontrol-origin: margin; subcontrol-position: top left;
+            left: 12px; padding: 0 6px; color: {T['label']};
+            background-color: {T['bg']};
+        }}
+        QDialog QRadioButton, QDialog QCheckBox {{ color: {T['text']}; spacing: 7px; }}
+        QDialog QRadioButton::indicator, QDialog QCheckBox::indicator {{
+            width: 15px; height: 15px;
+            border: 1px solid {T['line']}; background-color: {T['panel']};
+        }}
+        QDialog QRadioButton::indicator {{ border-radius: 8px; }}
+        QDialog QCheckBox::indicator {{ border-radius: 5px; }}
+        QDialog QRadioButton::indicator:hover, QDialog QCheckBox::indicator:hover {{ border: 1px solid {T['sel']}; }}
+        /* 고른 것은 안이 꽉 찬 동그라미. 테두리를 두껍게 주는 방식(가운데만 비는 모양)은
+           Qt가 둥글기를 제대로 못 그려 네모로 나온다 — 그래서 채우는 쪽을 쓴다. */
+        QDialog QRadioButton::indicator:checked, QDialog QCheckBox::indicator:checked {{
+            border: 1px solid {T['sel']}; background-color: {T['sel']};
+        }}
+        QDialog QRadioButton:disabled, QDialog QCheckBox:disabled {{ color: {T['disabled_text']}; }}
         QDialog QPushButton, QMessageBox QPushButton {{
             padding: 4px 14px; color: {T['text']}; min-height: 20px;
             border: 1px solid {T['line']}; border-radius: 8px; background-color: {T['panel']};
@@ -2195,9 +2222,9 @@ class PrintOptionsDialog(QDialog):
         # ---- 인쇄 범위 ----
         range_group = QGroupBox("인쇄 범위")
         range_layout = QVBoxLayout(range_group)
-        self.range_all_radio = QRadioButton("모두")
-        self.range_current_radio = QRadioButton(f"현재 페이지 ({current_page_1indexed})")
-        self.range_custom_radio = QRadioButton("페이지 지정")
+        self.range_all_radio = ChoiceCard("모두", compact=True)
+        self.range_current_radio = ChoiceCard(f"현재 페이지 ({current_page_1indexed})", compact=True)
+        self.range_custom_radio = ChoiceCard("페이지 지정", compact=True, fit=True)
         self.range_all_radio.setChecked(True)
 
         range_layout.addWidget(self.range_all_radio)
@@ -2247,8 +2274,8 @@ class PrintOptionsDialog(QDialog):
         # ---- 방향 ----
         orient_group = QGroupBox("방향")
         orient_layout = QHBoxLayout(orient_group)
-        self.portrait_radio = QRadioButton("세로")
-        self.landscape_radio = QRadioButton("가로")
+        self.portrait_radio = ChoiceCard("세로", compact=True)
+        self.landscape_radio = ChoiceCard("가로", compact=True)
         self.portrait_radio.setChecked(True)
         orient_layout.addWidget(self.portrait_radio)
         orient_layout.addWidget(self.landscape_radio)
@@ -2260,8 +2287,9 @@ class PrintOptionsDialog(QDialog):
         # ---- 모아찍기 (한 면에 2쪽씩) ----
         collate_group = QGroupBox("모아찍기")
         collate_layout = QVBoxLayout(collate_group)
-        self.two_up_checkbox = QCheckBox("한 면에 2쪽씩 인쇄 (좌우로 나란히)")
-        collate_layout.addWidget(self.two_up_checkbox)
+        two_up_row, self.two_up_checkbox = switch_row(
+            "한 면에 2쪽씩 인쇄", False, sub="두 쪽을 좌우로 나란히 배치합니다")
+        collate_layout.addWidget(two_up_row)
         layout.addWidget(collate_group)
 
         # ---- 페이지 번호 (원본 PDF는 그대로 두고, 인쇄 시점에만 덧씌워 그림) ----
@@ -2280,9 +2308,8 @@ class PrintOptionsDialog(QDialog):
         default_font_size = settings.value("page_number_font_size", 12, type=int) if settings else 12
         default_margin = settings.value("page_number_margin", 12, type=int) if settings else 12
 
-        self.page_number_checkbox = QCheckBox("페이지 번호 넣기")
-        self.page_number_checkbox.setChecked(default_enabled)
-        page_number_layout.addWidget(self.page_number_checkbox, 0, 0, 1, 4)
+        page_number_row, self.page_number_checkbox = switch_row("페이지 번호 넣기", default_enabled)
+        page_number_layout.addWidget(page_number_row, 0, 0, 1, 4)
 
         # 위치
         self._page_number_positions = [
@@ -2354,9 +2381,9 @@ class PrintOptionsDialog(QDialog):
         # ---- 양면 인쇄 ----
         duplex_group = QGroupBox("양면 인쇄")
         duplex_layout = QVBoxLayout(duplex_group)
-        self.duplex_none_radio = QRadioButton("안 함")
-        self.duplex_long_radio = QRadioButton("긴 쪽으로 넘김")
-        self.duplex_short_radio = QRadioButton("짧은 쪽으로 넘김")
+        self.duplex_none_radio = ChoiceCard("안 함", compact=True)
+        self.duplex_long_radio = ChoiceCard("긴 쪽으로 넘김", compact=True)
+        self.duplex_short_radio = ChoiceCard("짧은 쪽으로 넘김", compact=True)
         self.duplex_none_radio.setChecked(True)
         duplex_layout.addWidget(self.duplex_none_radio)
         duplex_layout.addWidget(self.duplex_long_radio)
@@ -3091,7 +3118,10 @@ class HwpToPdfDialog(QDialog):
         self.output_dir = None
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("한글(hwp, hwpx) 파일이나 폴더를 추가하세요 (끌어놓기 가능). 한컴오피스 한글이 설치된 Windows에서만 동작합니다."))
+        layout.addWidget(QLabel("한글(hwp, hwpx) 파일이나 폴더를 추가하세요. 끌어놓기도 됩니다."))
+        sub = QLabel("한컴오피스 한글이 설치된 Windows에서만 동작합니다.")
+        sub.setStyleSheet(f"color: {THEME['dim']}; font-size: 11px;")
+        layout.addWidget(sub)
 
         body = QHBoxLayout()
         self.list = QListWidget()
@@ -3119,8 +3149,12 @@ class HwpToPdfDialog(QDialog):
 
         opt = QGroupBox("옵션")
         ov = QVBoxLayout(opt)
-        self.same_dir_rb = QRadioButton("원본과 같은 폴더에 저장")
-        self.custom_dir_rb = QRadioButton("지정한 폴더에 저장")
+        self.same_dir_rb = ChoiceCard("원본과 같은 폴더에 저장", compact=True)
+        self.custom_dir_rb = ChoiceCard("지정한 폴더에 저장", compact=True, fit=True)
+        self._dir_group = QButtonGroup(self)   # 카드는 라디오와 달리 직접 묶어줘야 한다
+        self._dir_group.setExclusive(True)
+        for c in (self.same_dir_rb, self.custom_dir_rb):
+            self._dir_group.addButton(c)
         outdir = self.settings.value("hwp_outdir", "") or ""
         (self.custom_dir_rb if outdir else self.same_dir_rb).setChecked(True)
         ov.addWidget(self.same_dir_rb)
@@ -3133,14 +3167,22 @@ class HwpToPdfDialog(QDialog):
         row.addWidget(self.outdir_edit, stretch=1)
         row.addWidget(self.browse_btn)
         ov.addLayout(row)
-        self.recursive_cb = QCheckBox("폴더 추가 시 하위 폴더까지 포함")
-        self.overwrite_cb = QCheckBox("같은 이름의 PDF가 있으면 덮어쓰기 (끄면 건너뜀)")
-        self.merge_cb = QCheckBox("목록 순서대로 PDF 하나로 합치기 (개별 PDF는 따로 저장하지 않음)")
-        self.show_cb = QCheckBox("변환 중 한글 창 표시 (보안 확인창이 뜨는 경우 켜세요)")
-        self.overwrite_cb.setChecked(self.settings.value("hwp_overwrite", False, type=bool))
-        self.show_cb.setChecked(self.settings.value("hwp_show_window", False, type=bool))
-        for cb in (self.recursive_cb, self.overwrite_cb, self.merge_cb, self.show_cb):
-            ov.addWidget(cb)
+        self._opt_rows = []
+        switches = []
+        for text, on, sub in (
+                ("폴더 추가 시 하위 폴더까지 포함", False, ""),
+                ("같은 이름의 PDF가 있으면 덮어쓰기",
+                 self.settings.value("hwp_overwrite", False, type=bool), "끄면 건너뜁니다"),
+                ("목록 순서대로 PDF 하나로 합치기", False, "개별 PDF는 따로 저장하지 않습니다"),
+                ("변환 중 한글 창 표시",
+                 self.settings.value("hwp_show_window", False, type=bool),
+                 "보안 확인창이 뜨는 경우 켜세요")):
+            row_w, sw = switch_row(text, on, sub=sub)
+            ov.addWidget(row_w)
+            self._opt_rows.append(row_w)
+            switches.append(sw)
+        (self.recursive_cb, self.overwrite_cb,
+         self.merge_cb, self.show_cb) = switches
         layout.addWidget(opt)
 
         # 변환은 한글이 통째로 처리해서 파일 하나의 진행률은 알 수 없다. 그래서 '멈춘 것처럼'
@@ -3260,8 +3302,8 @@ class HwpToPdfDialog(QDialog):
             self.summary_label.text() if (running or self._statuses) else
             (f"{count}개 파일" if count else "추가된 파일이 없습니다"))
         self.start_btn.setEnabled(count > 0 and not running)
-        for w in (self.add_btn, self.add_dir_btn, self.browse_btn, self.same_dir_rb, self.custom_dir_rb,
-                  self.recursive_cb, self.overwrite_cb, self.merge_cb, self.show_cb, self.list):
+        for w in ([self.add_btn, self.add_dir_btn, self.browse_btn, self.same_dir_rb,
+                   self.custom_dir_rb, self.list] + self._opt_rows):   # 스위치는 줄 통째로 끈다
             w.setEnabled(not running)
         for w in (self.remove_btn, self.up_btn, self.down_btn):
             w.setEnabled(has_sel and not running)
@@ -3452,10 +3494,15 @@ class ImageExportDialog(QDialog):
         # ---- 내보낼 범위 ----
         range_group = QGroupBox("내보낼 범위")
         range_layout = QVBoxLayout(range_group)
-        self.range_all_radio = QRadioButton("모두")
-        self.range_current_radio = QRadioButton("현재 페이지")
-        self.range_selected_radio = QRadioButton("선택한 페이지")
-        self.range_custom_radio = QRadioButton("페이지 지정")
+        self.range_all_radio = ChoiceCard("모두", compact=True)
+        self.range_current_radio = ChoiceCard("현재 페이지", compact=True)
+        self.range_selected_radio = ChoiceCard("선택한 페이지", compact=True)
+        self.range_custom_radio = ChoiceCard("페이지 지정", compact=True, fit=True)
+        self._range_group = QButtonGroup(self)   # 카드는 라디오와 달리 직접 묶어줘야 한다
+        self._range_group.setExclusive(True)
+        for c in (self.range_all_radio, self.range_current_radio,
+                  self.range_selected_radio, self.range_custom_radio):
+            self._range_group.addButton(c)
         self.range_all_radio.setChecked(True)
         self.range_selected_radio.setEnabled(has_selection)
 
@@ -3490,8 +3537,12 @@ class ImageExportDialog(QDialog):
         # ---- 파일 형식 ----
         format_group = QGroupBox("파일 형식")
         format_layout = QHBoxLayout(format_group)
-        self.format_png_radio = QRadioButton("PNG (화질 우선)")
-        self.format_jpg_radio = QRadioButton("JPEG (용량 우선)")
+        self.format_png_radio = ChoiceCard("PNG — 화질 우선", compact=True)
+        self.format_jpg_radio = ChoiceCard("JPEG — 용량 우선", compact=True)
+        self._format_group = QButtonGroup(self)
+        self._format_group.setExclusive(True)
+        for c in (self.format_png_radio, self.format_jpg_radio):
+            self._format_group.addButton(c)
         self.format_png_radio.setChecked(True)
         format_layout.addWidget(self.format_png_radio)
         format_layout.addWidget(self.format_jpg_radio)
@@ -3515,6 +3566,7 @@ class ImageExportDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog_height(self)
 
     def get_page_list(self, current_page_1indexed: int, selected_pages_1indexed):
         """1부터 시작하는 페이지 번호 리스트로, 실제 내보낼 페이지들을 반환."""
@@ -3688,16 +3740,22 @@ class PageNumberStampDialog(QDialog):
     def __init__(self, parent, total_pages: int, has_selection: bool, settings):
         super().__init__(parent)
         self.setWindowTitle("쪽 번호 넣기")
+        self.setMinimumWidth(410)
         self.total_pages = total_pages
         layout = QVBoxLayout(self)
 
         # ---- 범위 ----
         range_group = QGroupBox("번호를 넣을 범위")
         range_layout = QVBoxLayout(range_group)
-        self.range_all_radio = QRadioButton("모두")
-        self.range_current_radio = QRadioButton("현재 페이지")
-        self.range_selected_radio = QRadioButton("선택한 페이지")
-        self.range_custom_radio = QRadioButton("페이지 지정")
+        self.range_all_radio = ChoiceCard("모두", compact=True)
+        self.range_current_radio = ChoiceCard("현재 페이지", compact=True)
+        self.range_selected_radio = ChoiceCard("선택한 페이지", compact=True)
+        self.range_custom_radio = ChoiceCard("페이지 지정", compact=True, fit=True)
+        self._range_group = QButtonGroup(self)   # 카드는 라디오와 달리 직접 묶어줘야 한다
+        self._range_group.setExclusive(True)
+        for c in (self.range_all_radio, self.range_current_radio,
+                  self.range_selected_radio, self.range_custom_radio):
+            self._range_group.addButton(c)
         self.range_all_radio.setChecked(True)
         self.range_selected_radio.setEnabled(has_selection)
         range_layout.addWidget(self.range_all_radio)
@@ -3769,6 +3827,8 @@ class PageNumberStampDialog(QDialog):
         note = QLabel("표지를 빼고 2쪽부터 1번을 매기려면, 범위를 2쪽부터로 지정하고 시작 번호를 1로 두세요.\n"
                       "이미 번호가 있는 문서에 넣으면 겹칩니다. 실행취소(Ctrl+Z)로 되돌릴 수 있습니다.")
         note.setWordWrap(True)
+        note.setStyleSheet(f"color: {THEME['dim']}; font-size: 11px;")
+        note.setContentsMargins(6, 0, 6, 0)
         layout.addWidget(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -3777,6 +3837,7 @@ class PageNumberStampDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog_height(self)
 
     def get_page_list(self, current_page_1indexed: int, selected_pages_1indexed):
         if self.range_all_radio.isChecked():
@@ -3842,7 +3903,7 @@ class ReplaceTextDialog(QDialog):
     def __init__(self, parent, original_text: str, style: dict = None):
         super().__init__(parent)
         self.setWindowTitle("글자 바꾸기")
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(430)
         style = style or {}
         self._color = QColor.fromRgbF(*style.get("color", (0.0, 0.0, 0.0)))
 
@@ -3896,6 +3957,8 @@ class ReplaceTextDialog(QDialog):
         hint = QLabel("한글이 들어가면 한국어 글꼴로 자동 전환됩니다.\n"
                       "원래 글꼴을 그대로 쓰지는 못해서 주변 글자와 조금 다르게 보일 수 있습니다.")
         hint.setWordWrap(True)
+        hint.setStyleSheet(f"color: {THEME['dim']}; font-size: 11px;")
+        hint.setContentsMargins(6, 0, 6, 0)
         layout.addWidget(hint)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -3909,6 +3972,7 @@ class ReplaceTextDialog(QDialog):
                        self.font_combo.currentIndexChanged):
             signal.connect(self._refresh_preview)
         self._refresh_preview()
+        fit_dialog_height(self)
 
     def _pick_color(self):
         picked = QColorDialog.getColor(self._color, self, "글자 색")
@@ -3962,7 +4026,7 @@ class CompressDialog(QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle("PDF 용량 줄이기")
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(430)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(16, 14, 16, 14)
         layout.setSpacing(12)
@@ -3981,10 +4045,13 @@ class CompressDialog(QDialog):
             img_layout.addWidget(card)
             self.image_cards.append(card)
         self.image_cards[2].setChecked(True)          # 기본: 150 DPI / 품질 70%
+        layout.addWidget(img_group)
+        # 줄바꿈 설명은 묶음칸 '밖'에 둔다 — 안에 넣으면 묶음칸이 제 높이를 못 재서 글이 잘린다
         hint = QLabel("설정보다 해상도가 높은 그림만 줄입니다. 원래 작은 그림은 그대로 둡니다.")
         hint.setWordWrap(True)
-        img_layout.addWidget(hint)
-        layout.addWidget(img_group)
+        hint.setStyleSheet(f"color: {THEME['dim']}; font-size: 11px;")
+        hint.setContentsMargins(6, 0, 6, 0)
+        layout.addWidget(hint)
 
         # ---- 군더더기 정리 ----
         tidy_group = QGroupBox("정리")
@@ -4007,6 +4074,8 @@ class CompressDialog(QDialog):
 
         note = QLabel("원본 파일과 지금 열려 있는 문서는 그대로 둡니다. 결과는 새 파일로 저장합니다.")
         note.setWordWrap(True)
+        note.setStyleSheet(f"color: {THEME['dim']}; font-size: 11px;")
+        note.setContentsMargins(6, 0, 6, 0)
         layout.addWidget(note)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -4015,6 +4084,7 @@ class CompressDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        fit_dialog_height(self)
 
     def image_setting(self):
         """(목표 DPI, JPEG 품질). DPI가 0이면 그림은 그대로 둔다."""
@@ -4197,13 +4267,21 @@ class ChoiceCard(QAbstractButton):
     """고르면 테마 색이 차는 둥근 카드형 선택 버튼 (네모 라디오 대신).
     스타일시트 대신 직접 그린다 — 테마를 바꿔도 바로 따라오고, 모서리 둥글기도 마음대로다."""
 
-    def __init__(self, text: str, parent=None):
+    def __init__(self, text: str, parent=None, compact: bool = False, fit: bool = False):
+        """compact=True면 줄 높이를 낮춘다 (고를 거리가 많은 창용).
+        fit=True면 글자 길이만큼만 차지한다 (한 줄에 둘셋 나란히 놓을 때)."""
         super().__init__(parent)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setText(text)
-        self.setMinimumHeight(38)
-        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self._compact = compact
+        self.setMinimumHeight(30 if compact else 38)
+        self.setSizePolicy(QSizePolicy.Preferred if fit else QSizePolicy.Expanding,
+                           QSizePolicy.Fixed)
+
+    def sizeHint(self):
+        w = self.fontMetrics().width(self.text()) + 52
+        return QSize(w, self.minimumHeight())
 
     def paintEvent(self, e):
         T = THEME
@@ -4211,25 +4289,28 @@ class ChoiceCard(QAbstractButton):
         p.setRenderHint(QPainter.Antialiasing)
         on = self.isChecked()
         hover = self.underMouse()
+        r = 9 if self._compact else 10
         body = QRectF(1.0, 1.0, self.width() - 2, self.height() - 2)
         p.setPen(QPen(QColor(T["sel"] if on else T["line"]), 2 if on else 1))
         # selBg는 "rgba(...)" 문자열이라 QColor로 바로 못 만든다 (그대로 넣으면 검은색이 된다)
         p.setBrush(_qcolor_rgba(T["selBg"]) if on else QColor(T["hover"] if hover else T["panel"]))
-        p.drawRoundedRect(body, 10, 10)
+        p.drawRoundedRect(body, r, r)
         # 왼쪽 동그라미 표시 (고른 것만 가운데가 찬다)
+        cx = 17 if self._compact else 20
         cy = self.height() / 2
         p.setPen(QPen(QColor(T["sel"] if on else T["line"]), 2))
         p.setBrush(Qt.NoBrush)
-        p.drawEllipse(QPointF(20, cy), 7, 7)
+        p.drawEllipse(QPointF(cx, cy), 6.5 if self._compact else 7, 6.5 if self._compact else 7)
         if on:
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(T["sel"]))
-            p.drawEllipse(QPointF(20, cy), 3.6, 3.6)
-        p.setPen(QColor(T["text"]))
+            p.drawEllipse(QPointF(cx, cy), 3.4 if self._compact else 3.6, 3.4 if self._compact else 3.6)
+        p.setPen(QColor(T["text"] if self.isEnabled() else T["disabled_text"]))
         f = p.font()
         f.setBold(on)
         p.setFont(f)
-        p.drawText(QRectF(38, 0, self.width() - 48, self.height()),
+        x = cx + 15
+        p.drawText(QRectF(x, 0, self.width() - x - 8, self.height()),
                    Qt.AlignVCenter | Qt.AlignLeft, self.text())
         p.end()
 
@@ -4240,18 +4321,47 @@ class ChoiceCard(QAbstractButton):
         self.update()
 
 
-def switch_row(text: str, checked: bool, tip: str = ""):
-    """[설명 글 ....... 스위치] 한 줄. 반환: (줄 위젯, SwitchButton)."""
+def fit_dialog_height(dlg):
+    """줄바꿈(word wrap) 라벨이 든 창은 adjustSize()만으로는 아래가 잘린다.
+    라벨 높이는 '폭이 정해진 뒤에야' 정해지는데 adjustSize()는 그 전에 재기 때문이다.
+    폭을 확정한 다음 그 폭에서의 높이를 다시 물어 창을 늘린다."""
+    lay = dlg.layout()
+    if lay is None:
+        return
+    dlg.adjustSize()
+    lay.activate()
+    if lay.hasHeightForWidth():
+        need = lay.heightForWidth(dlg.width())
+        if need > dlg.height():
+            dlg.resize(dlg.width(), need)
+
+
+def switch_row(text: str, checked: bool, tip: str = "", sub: str = ""):
+    """[스위치 설명 글] 한 줄. 반환: (줄 위젯, SwitchButton).
+
+    스위치를 글 왼쪽에 둔다 — 오른쪽 끝으로 밀어 두면 글과 스위치가 멀어져
+    어느 줄의 스위치인지 눈이 한 번 더 왕복해야 한다.
+    sub를 주면 설명 글 아래에 작고 흐린 한 줄이 붙는다 (괄호 부연 대신)."""
     row = QWidget()
     lay = QHBoxLayout(row)
-    lay.setContentsMargins(4, 2, 4, 2)
-    label = QLabel(text)
-    if tip:
-        label.setToolTip(tip)
-    lay.addWidget(label)
-    lay.addStretch()
+    lay.setContentsMargins(1, 3, 4, 3)   # 왼쪽 여백은 카드(ChoiceCard)와 줄을 맞춘다
+    lay.setSpacing(10)
     sw = SwitchButton(checked)
-    lay.addWidget(sw)
+    lay.addWidget(sw, 0, Qt.AlignTop if sub else Qt.AlignVCenter)
+    texts = QVBoxLayout()
+    texts.setContentsMargins(0, 0, 0, 0)
+    texts.setSpacing(1)
+    label = QLabel(text)
+    texts.addWidget(label)
+    if sub:
+        note = QLabel(sub)
+        note.setStyleSheet(f"color: {THEME['dim']}; font-size: 11px;")
+        note.setWordWrap(True)
+        texts.addWidget(note)
+    lay.addLayout(texts, 1)
+    if tip:
+        row.setToolTip(tip)
+        label.setToolTip(tip)
     # 글자를 눌러도 스위치가 토글되게 (손가락 끝이 스위치에 정확히 닿지 않아도 되도록)
     label.setCursor(Qt.PointingHandCursor)
     label.mousePressEvent = lambda e, s=sw: s.toggle()
@@ -4301,8 +4411,9 @@ class ThemeDialog(QDialog):
         self.widget_switch = SwitchButton(main_win.friend_widget_on)
         self.widget_switch.toggled.connect(main_win.set_friend_widget)
         self._widget_lbl = QLabel("Widget")
+        head.addWidget(self.widget_switch)   # 스위치를 글 왼쪽에 (switch_row와 같은 차례)
+        head.addSpacing(6)
         head.addWidget(self._widget_lbl)
-        head.addWidget(self.widget_switch)
         lay.addLayout(head)
         grid = QGridLayout()
         grid.setSpacing(8)
