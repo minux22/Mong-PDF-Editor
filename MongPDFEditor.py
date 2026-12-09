@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.62"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.63"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3495,7 +3495,43 @@ def sample_background_color(page, rect):
         return (1.0, 1.0, 1.0)
 
 
-def redact_areas(doc, items, fill="auto", text=None, fontname="helv", fontsize=None):
+def text_style_at(page, rect):
+    """그 자리에 원래 쓰여 있던 글자의 크기·색·글꼴 계열을 읽어 온다.
+    바꿔 넣을 글자의 기본값으로 써서, 손으로 맞추지 않아도 주변과 비슷해지게 한다.
+    반환: {"size", "color"(0~1 rgb), "serif", "mono"} 또는 None."""
+    try:
+        want = fitz.Rect(rect)
+        best = None
+        for block in page.get_text("dict").get("blocks", []):
+            if block.get("type") != 0:          # 0 = 글자 블록 (1은 그림)
+                continue
+            for line in block.get("lines", []):
+                for span in line.get("spans", []):
+                    overlap = fitz.Rect(span["bbox"]) & want
+                    if overlap.is_empty:
+                        continue
+                    area = overlap.get_area()
+                    if best is None or area > best[0]:
+                        best = (area, span)
+        if best is None:
+            return None
+        span = best[1]
+        c = int(span.get("color", 0))
+        name = (span.get("font") or "").lower()
+        return {
+            "origin": tuple(span.get("origin", (want.x0, want.y1))),   # 글자가 앉아 있던 기준선
+            "size": float(span.get("size", 11.0)),
+            "color": ((c >> 16 & 255) / 255.0, (c >> 8 & 255) / 255.0, (c & 255) / 255.0),
+            "serif": any(k in name for k in ("batang", "myeongjo", "mincho", "serif",
+                                             "times", "roman", "gungsuh", "song", "ming")),
+            "mono": any(k in name for k in ("mono", "courier", "gulimche", "dotumche")),
+        }
+    except Exception:
+        return None
+
+
+def redact_areas(doc, items, fill="auto", text=None, fontname="helv", fontsize=None,
+                 text_color=(0, 0, 0)):
     """영역의 내용을 **실제로 지운다** (덮어 가리는 게 아니다).
 
     PDF의 redaction은 그 자리의 글자·그림을 문서에서 들어내기 때문에, 가린 뒤에 복사하거나
@@ -3516,11 +3552,25 @@ def redact_areas(doc, items, fill="auto", text=None, fontname="helv", fontsize=N
             color = sample_background_color(page, r) if fill == "auto" else fill
             kw = {"fill": color}
             if text:
-                kw.update(text=text, fontname=fontname,
+                kw.update(text=text, fontname=fontname, text_color=text_color,
                           fontsize=fontsize or max(6.0, min(r.height * 0.8, 24.0)))
             page.add_redact_annot(r, **kw)
         page.apply_redactions()
     return sum(len(v) for v in by_page.values())
+
+
+def replace_text_area(doc, items, new_text, fontname, fontsize, color, origin, fill="auto"):
+    """선택한 글자를 지우고, **원래 글자가 앉아 있던 기준선에** 새 글자를 써 넣는다.
+
+    redaction의 text 기능을 쓰지 않고 직접 쓰는 이유: 그쪽은 글자를 네모 안에 욱여넣느라
+    크기를 멋대로 줄여서(17pt로 지정해도 13pt로 들어간다) 지정한 크기가 지켜지지 않는다.
+    지우기와 쓰기를 나누면 글꼴·크기·색이 그대로 반영된다.
+    회전된 쪽은 쪽 번호와 같은 방식으로 좌표를 되돌려 찍는다."""
+    redact_areas(doc, items, fill=fill)
+    page = doc[items[0][0]]
+    point = fitz.Point(*origin) * page.derotation_matrix
+    page.insert_text(point, new_text, fontname=fontname, fontsize=fontsize,
+                     color=color, rotate=page.rotation)
 
 
 def stamp_page_numbers(doc, page_indexes, position: str, fmt: str,
@@ -3706,6 +3756,121 @@ def format_bytes(n: float) -> str:
         if n < 1024 or unit == "GB":
             return f"{n:,.1f} {unit}"
     return f"{n:,.1f} GB"
+
+
+class ReplaceTextDialog(QDialog):
+    """[글자 바꾸기] 창 — 새 글자와 글꼴·크기·색을 정한다.
+
+    원래 글자에서 읽어낸 크기·색·글꼴 계열을 기본값으로 채워 두므로, 손대지 않아도
+    주변과 어느 정도 맞는다. 다만 PDF 기본 글꼴만 쓰므로 원래 글꼴 그대로는 되지 않는다."""
+
+    # 문서에 글꼴 파일을 넣지 않는 PDF 기본 글꼴만 쓴다 (용량도 안 늘고 배포 조건도 따질 일이 없다)
+    FONTS = [("고딕", "helv"), ("명조", "tiro"), ("고정폭", "cour"), ("한국어 (돋움)", "korea")]
+    # 미리보기용 화면 글꼴 (PDF 글꼴과 생김새가 똑같지는 않고 느낌만 보여 준다)
+    PREVIEW_FAMILY = {"helv": "Arial", "tiro": "Times New Roman", "cour": "Courier New", "korea": "돋움"}
+
+    def __init__(self, parent, original_text: str, style: dict = None):
+        super().__init__(parent)
+        self.setWindowTitle("글자 바꾸기")
+        self.setMinimumWidth(380)
+        style = style or {}
+        self._color = QColor.fromRgbF(*style.get("color", (0.0, 0.0, 0.0)))
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 14, 16, 14)
+        layout.setSpacing(10)
+
+        layout.addWidget(QLabel("새 글자"))
+        self.text_edit = QLineEdit(original_text)
+        self.text_edit.selectAll()
+        layout.addWidget(self.text_edit)
+
+        form = QGridLayout()
+        form.setHorizontalSpacing(8)
+        form.setVerticalSpacing(8)
+
+        self.font_combo = QComboBox()
+        for label, code in self.FONTS:
+            self.font_combo.addItem(label, code)
+        # 원래 글꼴이 명조 계열이면 명조로, 고정폭이면 고정폭으로 맞춰 둔다
+        want = "cour" if style.get("mono") else ("tiro" if style.get("serif") else "helv")
+        if any(ord(ch) > 0x2000 for ch in original_text):
+            want = "korea"
+        self.font_combo.setCurrentIndex(next(i for i, (_l, c) in enumerate(self.FONTS) if c == want))
+
+        self.size_spin = QDoubleSpinBox()
+        self.size_spin.setRange(4.0, 96.0)
+        self.size_spin.setDecimals(1)
+        self.size_spin.setSingleStep(0.5)
+        self.size_spin.setSuffix(" pt")
+        self.size_spin.setValue(round(float(style.get("size", 11.0)), 1))
+
+        self.color_button = QPushButton()
+        self.color_button.setCursor(Qt.PointingHandCursor)
+        self.color_button.clicked.connect(self._pick_color)
+
+        for row, (label, widget) in enumerate((("글꼴", self.font_combo),
+                                               ("크기", self.size_spin),
+                                               ("색", self.color_button))):
+            form.addWidget(QLabel(label), row, 0)
+            form.addWidget(widget, row, 1)
+        form.setColumnStretch(1, 1)
+        layout.addLayout(form)
+
+        self.preview = QLabel()
+        self.preview.setMinimumHeight(52)
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.setFrameShape(QFrame.StyledPanel)
+        layout.addWidget(self.preview)
+
+        hint = QLabel("한글이 들어가면 한국어 글꼴로 자동 전환됩니다.\n"
+                      "원래 글꼴을 그대로 쓰지는 못해서 주변 글자와 조금 다르게 보일 수 있습니다.")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("확인")
+        buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        for signal in (self.text_edit.textChanged, self.size_spin.valueChanged,
+                       self.font_combo.currentIndexChanged):
+            signal.connect(self._refresh_preview)
+        self._refresh_preview()
+
+    def _pick_color(self):
+        picked = QColorDialog.getColor(self._color, self, "글자 색")
+        if picked.isValid():
+            self._color = picked
+            self._refresh_preview()
+
+    def _refresh_preview(self):
+        self.color_button.setStyleSheet(
+            f"background-color: {self._color.name()}; border: 1px solid {THEME['line']};"
+            f" border-radius: 6px; min-height: 24px;")
+        f = QFont(self.PREVIEW_FAMILY.get(self.fontname(), "Arial"))
+        f.setPointSizeF(max(6.0, min(self.font_size(), 28.0)))
+        self.preview.setFont(f)
+        self.preview.setStyleSheet(f"color: {self._color.name()};")
+        self.preview.setText(self.new_text() or "미리보기")
+
+    def new_text(self) -> str:
+        return self.text_edit.text()
+
+    def fontname(self) -> str:
+        """한글이 섞이면 PDF 기본 글꼴로는 못 쓰므로 한국어 글꼴로 돌린다."""
+        chosen = self.font_combo.currentData()
+        if chosen != "korea" and any(ord(ch) > 0x2000 for ch in self.new_text()):
+            return "korea"
+        return chosen
+
+    def font_size(self) -> float:
+        return float(self.size_spin.value())
+
+    def text_color(self):
+        return (self._color.redF(), self._color.greenF(), self._color.blueF())
 
 
 class CompressDialog(QDialog):
@@ -5438,25 +5603,30 @@ class PDFClickPrinter(QMainWindow):
             return
 
         fill, new_text, fontname = None, None, "helv"
+        fontsize, text_color, origin = None, (0, 0, 0), None
         if mode == "hide":
             fill = self._ask_redact_fill()
             if fill is None:
                 return
         elif mode == "replace":
-            current = label.selected_text()
-            new_text, ok = QInputDialog.getText(self, "글자 바꾸기",
-                                                "새 글자를 입력하세요:", text=current)
-            if not ok or not new_text.strip():
+            # 원래 글자의 크기·색·글꼴 계열을 읽어 창의 기본값으로 쓴다 (주변과 맞추기 쉽도록)
+            page_idx, box = items[0]
+            style = text_style_at(self.doc[page_idx], fitz.Rect(*box)) or {}
+            dlg = ReplaceTextDialog(self, label.selected_text(), style)
+            if dlg.exec_() != QDialog.Accepted or not dlg.new_text().strip():
                 return
-            fill = "auto"
-            # 한글이 섞이면 PDF 기본 글꼴로는 못 쓴다 → PDF 표준 한국어 글꼴(돋움)로 쓴다.
-            # 글꼴 파일을 문서에 넣지 않고 이름만 적는 방식이라 용량도 늘지 않는다.
-            if any(ord(ch) > 0x2000 for ch in new_text):
-                fontname = "korea"
+            new_text, fontname = dlg.new_text(), dlg.fontname()
+            fontsize, text_color, fill = dlg.font_size(), dlg.text_color(), "auto"
+            origin = style.get("origin") or (box[0], box[3])
 
         self._snapshot_before_edit()
         try:
-            count = redact_areas(self.doc, items, fill=fill, text=new_text, fontname=fontname)
+            if mode == "replace":
+                replace_text_area(self.doc, items, new_text, fontname, fontsize,
+                                  text_color, origin, fill=fill)
+                count = len(items)
+            else:
+                count = redact_areas(self.doc, items, fill=fill)
         except Exception as e:
             QMessageBox.warning(self, "처리 실패", f"선택한 부분을 처리하지 못했습니다.\n\n{e}")
             return
