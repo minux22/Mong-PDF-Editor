@@ -72,7 +72,7 @@ MIN_ZOOM = 1.0   # 1.0 = 페이지 맞춤 (더 이상 축소 불가)
 MAX_ZOOM = 5.0
 ZOOM_STEP = 1.15
 APP_TITLE = "Mong PDF Editor"
-APP_VERSION = "1.58"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
+APP_VERSION = "1.59"  # 버그 수정/기능 추가마다 0.01씩 올린다 (1.00 → 1.01 → 1.02 ... 1.09 → 1.10)
 LOGO_PNG_FILENAME = "logo.png"  # 이 이름으로 파일을 두면 자동으로 사용됨(없으면 도형 로고로 대체)
 APP_ICON_FILENAME = "app_icon.png"  # 작업표시줄/제목표시줄 아이콘 (정사각형 권장, 없으면 아이콘 미설정)
 
@@ -3439,6 +3439,102 @@ class ImageExportDialog(QDialog):
         return int(self.dpi_combo.currentData())
 
 
+def format_bytes(n: float) -> str:
+    """바이트 수를 사람이 읽기 좋은 크기로."""
+    if n < 1024:
+        return f"{int(n)} B"
+    for unit in ("KB", "MB", "GB"):
+        n /= 1024.0
+        if n < 1024 or unit == "GB":
+            return f"{n:,.1f} {unit}"
+    return f"{n:,.1f} GB"
+
+
+class CompressDialog(QDialog):
+    """[PDF 용량 줄이기] 옵션 창.
+
+    용량을 줄이는 길은 크게 둘이다.
+      1) 그림을 더 낮은 해상도·품질로 다시 저장 — 스캔 문서나 사진이 많으면 효과가 가장 크다
+      2) 군더더기 정리 — 안 쓰는 객체 삭제, 같은 내용 합치기, 글꼴에서 안 쓰는 글자 빼기
+    글이 대부분인 문서(한글에서 변환한 PDF 등)는 1)로는 거의 줄지 않고 2)의 글꼴 줄이기가 크게 듣는다."""
+
+    # (보이는 이름, 목표 DPI, JPEG 품질) — DPI가 0이면 그림을 건드리지 않는다
+    IMAGE_PRESETS = [
+        ("원본 그대로 — 그림을 건드리지 않음", 0, 0),
+        ("가볍게 — 200 DPI / 품질 85 (인쇄해도 무난)", 200, 85),
+        ("보통 — 150 DPI / 품질 70 (화면 보기와 일반 인쇄)", 150, 70),
+        ("강하게 — 110 DPI / 품질 50 (화면으로만 볼 때)", 110, 50),
+    ]
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("PDF 용량 줄이기")
+        layout = QVBoxLayout(self)
+
+        # ---- 그림 품질 ----
+        img_group = QGroupBox("그림 품질")
+        img_layout = QVBoxLayout(img_group)
+        self.image_radios = []
+        for i, (label, _dpi, _q) in enumerate(self.IMAGE_PRESETS):
+            rb = QRadioButton(label)
+            img_layout.addWidget(rb)
+            self.image_radios.append(rb)
+        self.image_radios[2].setChecked(True)          # 기본: 보통
+        hint = QLabel("설정보다 해상도가 높은 그림만 줄입니다. 원래 작은 그림은 그대로 둡니다.")
+        hint.setWordWrap(True)
+        img_layout.addWidget(hint)
+        layout.addWidget(img_group)
+
+        # ---- 군더더기 정리 ----
+        tidy_group = QGroupBox("정리")
+        tidy_layout = QVBoxLayout(tidy_group)
+        self.unused_check = QCheckBox("사용하지 않는 객체 삭제")
+        self.dedup_check = QCheckBox("같은 내용 합치기")
+        self.deflate_check = QCheckBox("내용 다시 압축")
+        self.fonts_check = QCheckBox("글꼴 줄이기 — 문서에 실제로 쓰인 글자만 남김")
+        self.clean_check = QCheckBox("문서 구조 정리 — 호환성이 좋아지지만 조금 느립니다")
+        for c, on in ((self.unused_check, True), (self.dedup_check, True),
+                      (self.deflate_check, True), (self.fonts_check, True),
+                      (self.clean_check, False)):
+            c.setChecked(on)
+            tidy_layout.addWidget(c)
+        layout.addWidget(tidy_group)
+
+        note = QLabel("원본 파일과 지금 열려 있는 문서는 그대로 둡니다. 결과는 새 파일로 저장합니다.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("확인")
+        buttons.button(QDialogButtonBox.Cancel).setText("취소")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def image_setting(self):
+        """(목표 DPI, JPEG 품질). DPI가 0이면 그림은 그대로 둔다."""
+        for rb, (_label, dpi, q) in zip(self.image_radios, self.IMAGE_PRESETS):
+            if rb.isChecked():
+                return dpi, q
+        return 0, 0
+
+    def subset_fonts_on(self) -> bool:
+        return self.fonts_check.isChecked()
+
+    def save_args(self) -> dict:
+        """PyMuPDF save()에 넘길 정리 옵션.
+        garbage 단계는 누적이라, '같은 내용 합치기'를 켜면 안 쓰는 객체 삭제까지 자동으로 포함된다."""
+        if self.dedup_check.isChecked():
+            garbage = 4
+        elif self.unused_check.isChecked():
+            garbage = 1
+        else:
+            garbage = 0
+        return {"garbage": garbage,
+                "deflate": self.deflate_check.isChecked(),
+                "clean": self.clean_check.isChecked()}
+
+
 class DoneStamp(QWidget):
     """작업이 끝났을 때 친구가 말하듯 말풍선으로 '저장 완료' + 문장 끝에 작은 발도장을 보여주고 사라진다.
     말풍선 꼬리는 오른쪽 아래(친구 쪽)를 가리킨다. (부모 창 위에 떠 있는 투명한 작은 위젯, 클릭은 통과)"""
@@ -3733,7 +3829,7 @@ class ThemeDialog(QDialog):
 # 화면 가운데에 떠서 한동안 머무는 '작업창'들. 이 창이 떠 있는 동안에는 빈 화면 가운데의 친구를
 # 숨기고 오른쪽 아래 위젯으로 대신한다 (창에 가려 안 보이는 데다, 말풍선도 창 모서리에 걸리므로).
 # 저장 확인 같은 짧은 알림창은 넣지 않는다 — 친구가 자주 깜빡 옮겨 다니게 된다.
-WORK_DIALOGS = (HwpToPdfDialog, MergeDialog, ImageExportDialog, PrintOptionsDialog)
+WORK_DIALOGS = (HwpToPdfDialog, MergeDialog, ImageExportDialog, PrintOptionsDialog, CompressDialog)
 
 
 class PDFClickPrinter(QMainWindow):
@@ -3849,6 +3945,7 @@ class PDFClickPrinter(QMainWindow):
         self.merge_action = self.main_menu.addAction("PDF 병합...\tCtrl+M", self.merge_multiple_pdfs)
         self.export_image_action = self.main_menu.addAction("이미지로 내보내기...\tCtrl+E", self.open_image_export_dialog)
         self.image_pdf_action = self.main_menu.addAction("이미지-PDF 변환...\tCtrl+I", self.open_image_to_pdf_dialog)
+        self.compress_action = self.main_menu.addAction("PDF 용량 줄이기...", self.open_compress_dialog)
         self.main_menu.addSeparator()
         self.theme_action = self.main_menu.addAction("테마...", self.open_theme_dialog)
         self.about_action = self.main_menu.addAction("프로그램 정보", self.show_about)
@@ -4954,6 +5051,111 @@ class PDFClickPrinter(QMainWindow):
         self.settings.setValue("image_dir", os.path.dirname(paths[0]))
         self.open_images_as_new_document(paths)
 
+    # ---------- PDF 용량 줄이기 ----------
+    def _encryption_args_for_copy(self) -> dict:
+        """'메모리 복사본을 새 파일로 저장'할 때 쓸 암호 인자.
+        tobytes()로 뜬 복사본에는 원본의 암호 정보가 따라오지 않으므로, PDF_ENCRYPT_KEEP은
+        여기서는 '암호 없음'이 되어 버린다. 그래서 열 때 받아 둔 암호로 직접 다시 건다."""
+        if not self._doc_was_encrypted or not self._doc_password:
+            return {}
+        return {"encryption": fitz.PDF_ENCRYPT_AES_256,
+                "user_pw": self._doc_password, "owner_pw": self._doc_password,
+                "permissions": self._doc_permissions if self._doc_permissions is not None else -1}
+
+    def open_compress_dialog(self):
+        """메뉴의 [PDF 용량 줄이기]: 지금 문서를 작게 만들어 **새 파일**로 저장한다.
+        원본 파일도, 지금 열려 있는 문서도 건드리지 않는다(복사본에서 작업)."""
+        if not self.doc:
+            return
+        if self._doc_was_encrypted and not self._doc_password:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("암호 보호 해제")
+            box.setText("이 PDF는 암호로 보호된 파일이었습니다.\n"
+                        "용량을 줄여 저장하면 보호가 풀린 상태로 저장됩니다. 계속할까요?")
+            go = box.addButton("계속", QMessageBox.AcceptRole)
+            box.addButton("취소", QMessageBox.RejectRole)
+            box.setDefaultButton(go)
+            box.exec_()
+            if box.clickedButton() is not go:
+                return
+
+        dlg = CompressDialog(self)
+        if dlg.exec_() != QDialog.Accepted:
+            return
+
+        base = self.current_file_path or "untitled.pdf"
+        stem = os.path.splitext(os.path.basename(base))[0]
+        folder = os.path.dirname(base)
+        default = os.path.join(folder, f"{stem}_작게.pdf") if folder else f"{stem}_작게.pdf"
+        target, _ = QFileDialog.getSaveFileName(self, "용량 줄인 파일 저장", default, "PDF Files (*.pdf)")
+        if not target:
+            return
+        if self.current_file_path and os.path.abspath(target) == os.path.abspath(self.current_file_path):
+            QMessageBox.warning(self, "같은 파일",
+                                "원본과 같은 파일에는 저장할 수 없습니다.\n다른 이름을 지정해 주세요.")
+            return
+
+        progress = QProgressDialog("용량을 줄이는 중...", None, 0, 0, self)  # 중간에 멈출 수 없는 작업이라 취소 버튼 없음
+        progress.setWindowTitle("PDF 용량 줄이기")
+        attach_paw_bar(progress, self.animal_key)
+        progress.setWindowModality(Qt.WindowModal)
+        progress.setMinimumDuration(0)
+        progress.show()
+        QApplication.processEvents()
+
+        work = None
+        try:
+            # 지금 편집 상태 그대로 복사본을 뜬다. before는 '그냥 저장했을 때의 크기'로,
+            # 줄어든 정도를 같은 기준으로 비교하기 위한 값이다.
+            raw = self.doc.tobytes(deflate=True)
+            before = len(raw)
+            work = fitz.open("pdf", raw)
+
+            dpi, quality = dlg.image_setting()
+            if dpi:
+                progress.setLabelText("그림을 다시 압축하는 중...")
+                QApplication.processEvents()
+                # dpi_target은 dpi_threshold보다 작아야 한다 — 설정값보다 '뚜렷하게' 높은 그림만 줄인다
+                work.rewrite_images(dpi_threshold=int(dpi * 1.1) + 1, dpi_target=dpi,
+                                    quality=quality, lossy=True)
+            if dlg.subset_fonts_on():
+                progress.setLabelText("글꼴을 줄이는 중...")
+                QApplication.processEvents()
+                work.subset_fonts()
+            progress.setLabelText("저장하는 중...")
+            QApplication.processEvents()
+            work.save(target, **dlg.save_args(), **self._encryption_args_for_copy())
+        except Exception as e:
+            progress.close()
+            QMessageBox.warning(self, "용량 줄이기 실패",
+                                f"파일을 만들지 못했습니다.\n\n{e}")
+            return
+        finally:
+            if work is not None:
+                work.close()
+        progress.close()
+
+        after = os.path.getsize(target)
+        if after < before:
+            headline = f"{format_bytes(before)} → {format_bytes(after)}   ({(1 - after / before) * 100:.0f}% 줄었습니다)"
+        else:
+            headline = (f"{format_bytes(before)} → {format_bytes(after)}\n"
+                        "더 줄어들지 않았습니다. 이미 잘 압축된 문서이거나, 글자 위주라 줄일 그림이 없는 경우입니다.")
+        self.status_label.setText(f"용량 줄이기 완료 — {os.path.basename(target)}")
+        self.show_done_stamp("용량 줄이기 완료")
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Information)
+        box.setWindowTitle("용량 줄이기 완료")
+        box.setText(headline)
+        box.setInformativeText(target)
+        open_btn = box.addButton("줄인 파일 열기", QMessageBox.AcceptRole)
+        box.addButton("닫기", QMessageBox.RejectRole)
+        box.exec_()
+        if box.clickedButton() is open_btn and self._confirm_discard_changes():
+            self.load_pdf(target)
+
     # ---------- HWP / HWPX -> PDF ----------
     def open_hwp_converter_dialog(self, initial_paths=None):
         """메뉴의 [HWP-PDF 변환]: 한글 파일 여러 개를 PDF로 바꾸는 대화상자를 연다."""
@@ -5886,6 +6088,7 @@ class PDFClickPrinter(QMainWindow):
         self.redo_action.setEnabled(bool(self._redo_stack))
         self.print_action.setEnabled(has_doc)
         self.export_image_action.setEnabled(has_doc)
+        self.compress_action.setEnabled(has_doc)
         self.close_doc_action.setEnabled(has_doc)
 
     # ---------- 렌더링 ----------
